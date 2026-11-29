@@ -369,9 +369,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from .routes_parts.drive import _redact_preview, _require_drive, _trim_preview  # noqa: F401
     from .routes_parts.drive_writes import (  # noqa: F401
+        _T,
         _TLS_POLICY_CHECKED,
+        _close,
         _confirm_tls_policy,
         _drive_object_keys,
+        _settle,
+        _to_thread_settled,
     )
     from .routes_parts.library import _reconciled_remote_slugs  # noqa: F401
 
