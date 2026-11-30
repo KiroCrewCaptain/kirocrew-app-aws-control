@@ -966,6 +966,35 @@ function AccountsPane({ accountsQ, selected, onUse, openAddAccounts = false }: {
 /** The rail pane that owns each drive section, for the Overview's tiles. */
 const SECTION_PANE: Record<DriveSection, RailPane> = { drive: 'files', library: 'library', backup: 'backup' }
 
+/**
+ * What a drive read's `aws_consent_required` 409 renders: the notice, a recheck
+ * that re-reads the drive once storage is confirmed, and (`gate`) the s3 ask
+ * itself.
+ *
+ * One component for the Files-pane gate and the Overview's drive card, so the
+ * two never disagree about what that 409 means. It is NOT "no drive yet": the
+ * bucket may well exist, confirmed for another profile than the one this
+ * account resolves to. The Files pane carries the gate here because it has no
+ * other; the Overview leaves it out, since its Paid services card below is
+ * already the one s3 gate on that screen.
+ */
+function StorageConsentAsk({ id, gate }: { id: string; gate: boolean }) {
+  const qc = useQueryClient()
+  const appKey = useAppQueryKey()
+  const recheck = () => qc.invalidateQueries({ queryKey: appKey(['drive', id]) })
+  return (
+    <div data-testid="console-storage-consent">
+      <p className="mb-2 text-[13px] text-muted">{i18nT('apps.awsControl.console.storage_consent_needed')}</p>
+      {gate && <AwsConsentGate askAgent service="s3" onConsentChange={recheck} />}
+      <div className="mt-2">
+        <Btn onClick={recheck} data-testid="console-consent-recheck">
+          <RefreshCw size={13} />{i18nT('apps.awsControl.page.refresh')}
+        </Btn>
+      </div>
+    </div>
+  )
+}
+
 function OverviewPane({ accountsQ, selected, drive, driveQ, sharesQ, onUse, onOpenPane, onAddAccount }: {
   accountsQ: ReturnType<typeof useAccountsQuery>
   selected: AwsAccount
@@ -987,11 +1016,13 @@ function OverviewPane({ accountsQ, selected, drive, driveQ, sharesQ, onUse, onOp
   // number the list below could not account for.
   const attention = accounts.filter((a) => a.health === 'degraded').length
   const live = drive?.exists ? drive : null
-  // Only ONE 409 is "not set up yet": `aws_consent_required`, the reader's own
-  // pending decision, which the Files pane's consent card owns — so the card
-  // points there. Every other rejection, the 409s for a stale or mismatched
-  // connection included, is a failed READ and renders as one; the code, not
-  // the status, is what tells the two apart, same as the pane gate below.
+  // Only ONE 409 is the reader's own pending decision: `aws_consent_required`,
+  // which renders the same consent ask the Files pane's gate shows. It is not
+  // "no drive yet" — the bucket may exist, confirmed for another profile — so
+  // the setup card would send the reader to create a second one. Every other
+  // rejection, the 409s for a stale or mismatched connection included, is a
+  // failed READ and renders as one; the code, not the status, is what tells
+  // the two apart, same as the pane gate below.
   const driveErr = driveQ.error instanceof AwsControlError ? driveQ.error : null
   const driveNeedsConsent = driveErr?.status === 409 && driveErr.message === 'aws_consent_required'
   const driveFailed = driveQ.isError && !driveNeedsConsent
@@ -1125,7 +1156,7 @@ function OverviewPane({ accountsQ, selected, drive, driveQ, sharesQ, onUse, onOp
           value={live ? fmtBytes(live.usage.bytes) : driveQ.isLoading ? undefined : '—'}
           sub={live
             ? i18nT('apps.awsControl.console.root_section_objects', { count: live.usage.objects, objects: fmtNumber(live.usage.objects) })
-            : driveQ.isLoading || driveFailed
+            : driveQ.isLoading || driveQ.isError
               ? undefined
               : i18nT('apps.awsControl.overview.stat_drive_none')}
           delay={120}
@@ -1282,6 +1313,10 @@ function OverviewPane({ accountsQ, selected, drive, driveQ, sharesQ, onUse, onOp
                 {SECTION_TILES.map(({ section }) => <Skeleton key={section} className="h-16 rounded-lg" />)}
               </div>
             </div>
+          ) : driveNeedsConsent ? (
+            <div className="mt-3 px-1">
+              <StorageConsentAsk id={id} gate={false} />
+            </div>
           ) : driveFailed ? (
             <AwsErrorNotice
               askAgent
@@ -1425,19 +1460,7 @@ function DrivePaneGate({ pane, account, drive, driveQ, children }: {
           points back at Reconnect on the accounts pane. */}
       {drive409 && (
         driveConsentRefused ? (
-          <div data-testid="console-storage-consent">
-            <p className="mb-2 text-[13px] text-muted">{i18nT('apps.awsControl.console.storage_consent_needed')}</p>
-            <AwsConsentGate
-              askAgent
-              service="s3"
-              onConsentChange={() => qc.invalidateQueries({ queryKey: appKey(['drive', id]) })}
-            />
-            <div className="mt-2">
-              <Btn onClick={() => qc.invalidateQueries({ queryKey: appKey(['drive', id]) })} data-testid="console-consent-recheck">
-                <RefreshCw size={13} />{i18nT('apps.awsControl.page.refresh')}
-              </Btn>
-            </div>
-          </div>
+          <StorageConsentAsk id={id} gate />
         ) : (
           <AwsErrorNotice
             askAgent
