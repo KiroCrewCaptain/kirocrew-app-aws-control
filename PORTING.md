@@ -46,7 +46,7 @@ A fix released here bumps the patch version, so an installed copy shows the upda
   `platform`, `permissions` (`api` for `/api/apps/aws-control` and
   `/api/apps/aws-control/*`, `storage`, `network`, `jobs`, `awsCli`), and every display field.
   `tests/test_manifest_contract.py` compares them with the built-in's manifest
-  (`tests/fixtures/builtin-app.json`). `awsCli` (App Kit level 32, the AWS CLI through
+  (`tests/fixtures/builtin-app.json`). `awsCli` (App Kit level 33, the AWS CLI through
   the gateway's chokepoint with paid calls under the person's recorded consent) lists
   every operation the backend builds itself, the same list the built-in declares, so
   adoption sees no widening; the four bucket-hardening puts that the deploy engine's
