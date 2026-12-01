@@ -44,9 +44,12 @@ A fix released here bumps the patch version, so an installed copy shows the upda
   released here bumps the patch, see above), so adoption maps an existing built-in
   record onto this source one to one; `defaultEnabled` (`false`),
   `platform`, `permissions` (`api` for `/api/apps/aws-control` and
-  `/api/apps/aws-control/*`, `storage`, `network`, `jobs`), and every display field.
+  `/api/apps/aws-control/*`, `storage`, `network`, `jobs`, `awsCli`), and every display field.
   `tests/test_manifest_contract.py` compares them with the built-in's manifest
-  (`tests/fixtures/builtin-app.json`). The app declares no agents, skills, MCP servers
+  (`tests/fixtures/builtin-app.json`). `awsCli` (App Kit level 31, the AWS CLI through
+  the gateway's chokepoint with paid calls under the person's recorded consent) is
+  declared by the built-in too, so adoption sees no widening; the backend moves onto
+  `ctx.aws_cli` in its own change. The app declares no agents, skills, MCP servers
   or agent tools, as the built-in did not.
 - Every route's path, method, validation and response shape, and both guard wrappers
   (`_guarded` on every route, `_mutating` on every write: restricted-session refusal and

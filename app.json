@@ -44,7 +44,8 @@
     ],
     "storage": true,
     "network": true,
-    "jobs": true
+    "jobs": true,
+    "awsCli": true
   },
   "tags": [
     "aws",
