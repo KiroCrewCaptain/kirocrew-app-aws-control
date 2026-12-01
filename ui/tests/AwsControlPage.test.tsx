@@ -388,20 +388,48 @@ describe('overview pane', () => {
 
   it('tells a consent 409 from a stale-connection 409 by its code, not its status', async () => {
     // Only `aws_consent_required` is the reader's own pending decision; a dead
-    // connection also answers 409, and showing THAT as "set up your drive"
-    // would hide the one condition the pane exists to surface.
+    // connection also answers 409, and showing THAT as a consent ask would
+    // hide the one condition the pane exists to surface.
     vi.mocked(awsControlApi.drive).mockRejectedValue(new AwsControlError('account_unavailable', 409))
-    const r = renderWithProviders(<AwsControlPage />)
+    renderWithProviders(<AwsControlPage />)
 
     const notice = await screen.findByTestId('overview-drive-error')
     expect(notice).toHaveTextContent(i18nT('apps.awsControl.console.account_unavailable'))
     expect(screen.queryByTestId('overview-drive-empty')).toBeNull()
-    r.unmount()
+    expect(screen.queryByTestId('console-storage-consent')).toBeNull()
+  })
 
+  it('a consent 409 on the drive read is the consent ask, not "no drive yet"', async () => {
+    // The bucket may well exist: the 409 says storage was confirmed for another
+    // profile than the one this account resolves to. The setup card sent the
+    // reader to create a second drive; the Files pane's consent card is the
+    // surface that names the real fix.
     vi.mocked(awsControlApi.drive).mockRejectedValue(new AwsControlError('aws_consent_required', 409))
+    vi.mocked(api.awsConsent).mockResolvedValue({ granted: false } as never)
     renderWithProviders(<AwsControlPage />)
-    expect(await screen.findByTestId('overview-drive-empty')).toBeTruthy()
+
+    const card = await screen.findByTestId('overview-drive')
+    const consent = await within(card).findByTestId('console-storage-consent')
+    expect(consent).toHaveTextContent(i18nT('apps.awsControl.console.storage_consent_needed'))
+    expect(within(card).getByTestId('console-consent-recheck')).toBeTruthy()
+    expect(screen.queryByTestId('overview-drive-empty')).toBeNull()
+    expect(screen.queryByTestId('overview-drive-setup')).toBeNull()
     expect(screen.queryByTestId('overview-drive-error')).toBeNull()
+    // The strip's dash carries no "No drive yet" caption either: the ask in
+    // the card is the one place that says why there is no figure.
+    expect(screen.queryByTestId('overview-stat-drive-sub')).toBeNull()
+    // ONE s3 gate on the pane, the Paid services row the pane already had;
+    // the card's notice points at it rather than mounting a second one.
+    const gates = await screen.findAllByTestId('aws-consent-s3')
+    expect(gates).toHaveLength(1)
+    expect(within(screen.getByTestId('overview-paid-services')).getByTestId('aws-consent-s3')).toBe(gates[0])
+
+    // Recheck invalidates the drive query; once the backend answers with a
+    // real drive, the card renders it where the ask stood.
+    vi.mocked(awsControlApi.drive).mockResolvedValue(driveExists)
+    fireEvent.click(within(card).getByTestId('console-consent-recheck'))
+    expect(await screen.findByTestId('overview-storage')).toBeTruthy()
+    expect(screen.queryByTestId('console-storage-consent')).toBeNull()
   })
 
   it('a degraded row keeps two controls: Reconnect is an item in its menu', async () => {
@@ -694,9 +722,12 @@ describe('DrivePaneGate', () => {
 
   it('a storage-consent 409 renders the s3 ask with a recheck that refetches the drive', async () => {
     vi.mocked(awsControlApi.drive).mockRejectedValue(new AwsControlError('aws_consent_required', 409))
+    vi.mocked(api.awsConsent).mockResolvedValue({ granted: false } as never)
     atFiles()
 
-    expect(await screen.findByTestId('console-storage-consent')).toBeTruthy()
+    const ask = await screen.findByTestId('console-storage-consent')
+    // This pane has no other s3 gate, so the ask carries it.
+    expect(await within(ask).findByTestId('aws-consent-s3')).toBeTruthy()
     expect(screen.getByTestId('console-consent-recheck')).toBeTruthy()
     expect(screen.queryByTestId('console-unavailable')).toBeNull()
     expect(screen.queryByTestId('drive-section')).toBeNull()

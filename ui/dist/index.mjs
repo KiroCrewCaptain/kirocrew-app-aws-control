@@ -8565,6 +8565,45 @@ var SECTION_PANE = {
 	library: "library",
 	backup: "backup"
 };
+/**
+* What a drive read's `aws_consent_required` 409 renders: the notice, a recheck
+* that re-reads the drive once storage is confirmed, and (`gate`) the s3 ask
+* itself.
+*
+* One component for the Files-pane gate and the Overview's drive card, so the
+* two never disagree about what that 409 means. It is NOT "no drive yet": the
+* bucket may well exist, confirmed for another profile than the one this
+* account resolves to. The Files pane carries the gate here because it has no
+* other; the Overview leaves it out, since its Paid services card below is
+* already the one s3 gate on that screen.
+*/
+function StorageConsentAsk({ id, gate }) {
+	const qc = useQueryClient();
+	const appKey = useAppQueryKey();
+	const recheck = () => qc.invalidateQueries({ queryKey: appKey(["drive", id]) });
+	return /* @__PURE__ */ jsxs("div", {
+		"data-testid": "console-storage-consent",
+		children: [
+			/* @__PURE__ */ jsx("p", {
+				className: "mb-2 text-[13px] text-muted",
+				children: i18nT("apps.awsControl.console.storage_consent_needed")
+			}),
+			gate && /* @__PURE__ */ jsx(AwsConsentGate, {
+				askAgent: true,
+				service: "s3",
+				onConsentChange: recheck
+			}),
+			/* @__PURE__ */ jsx("div", {
+				className: "mt-2",
+				children: /* @__PURE__ */ jsxs(Btn, {
+					onClick: recheck,
+					"data-testid": "console-consent-recheck",
+					children: [/* @__PURE__ */ jsx(RefreshCw, { size: 13 }), i18nT("apps.awsControl.page.refresh")]
+				})
+			})
+		]
+	});
+}
 function OverviewPane({ accountsQ, selected, drive, driveQ, sharesQ, onUse, onOpenPane, onAddAccount }) {
 	const qc = useQueryClient();
 	const appKey = useAppQueryKey();
@@ -8652,7 +8691,7 @@ function OverviewPane({ accountsQ, selected, drive, driveQ, sharesQ, onUse, onOp
 						sub: live ? i18nT("apps.awsControl.console.root_section_objects", {
 							count: live.usage.objects,
 							objects: fmtNumber(live.usage.objects)
-						}) : driveQ.isLoading || driveFailed ? void 0 : i18nT("apps.awsControl.overview.stat_drive_none"),
+						}) : driveQ.isLoading || driveQ.isError ? void 0 : i18nT("apps.awsControl.overview.stat_drive_none"),
 						delay: 120
 					}),
 					/* @__PURE__ */ jsx(MetricCard, {
@@ -8793,6 +8832,12 @@ function OverviewPane({ accountsQ, selected, drive, driveQ, sharesQ, onUse, onOp
 							className: "mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3",
 							children: SECTION_TILES.map(({ section }) => /* @__PURE__ */ jsx(Skeleton, { className: "h-16 rounded-lg" }, section))
 						})]
+					}) : driveNeedsConsent ? /* @__PURE__ */ jsx("div", {
+						className: "mt-3 px-1",
+						children: /* @__PURE__ */ jsx(StorageConsentAsk, {
+							id,
+							gate: false
+						})
 					}) : driveFailed ? /* @__PURE__ */ jsx(AwsErrorNotice, {
 						askAgent: true,
 						error: driveQ.error,
@@ -8899,27 +8944,9 @@ function DrivePaneGate({ pane, account, drive, driveQ, children }) {
 				title: i18nT(PANE_LABEL_KEY[pane])
 			}),
 			driveQ.isLoading && /* @__PURE__ */ jsx(ContentSkeleton, { rows: 3 }),
-			drive409 && (driveConsentRefused ? /* @__PURE__ */ jsxs("div", {
-				"data-testid": "console-storage-consent",
-				children: [
-					/* @__PURE__ */ jsx("p", {
-						className: "mb-2 text-[13px] text-muted",
-						children: i18nT("apps.awsControl.console.storage_consent_needed")
-					}),
-					/* @__PURE__ */ jsx(AwsConsentGate, {
-						askAgent: true,
-						service: "s3",
-						onConsentChange: () => qc.invalidateQueries({ queryKey: appKey(["drive", id]) })
-					}),
-					/* @__PURE__ */ jsx("div", {
-						className: "mt-2",
-						children: /* @__PURE__ */ jsxs(Btn, {
-							onClick: () => qc.invalidateQueries({ queryKey: appKey(["drive", id]) }),
-							"data-testid": "console-consent-recheck",
-							children: [/* @__PURE__ */ jsx(RefreshCw, { size: 13 }), i18nT("apps.awsControl.page.refresh")]
-						})
-					})
-				]
+			drive409 && (driveConsentRefused ? /* @__PURE__ */ jsx(StorageConsentAsk, {
+				id,
+				gate: true
 			}) : /* @__PURE__ */ jsx(AwsErrorNotice, {
 				askAgent: true,
 				error: driveErr,
