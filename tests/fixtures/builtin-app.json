@@ -58,13 +58,9 @@
       "s3api head-object",
       "s3api list-object-versions",
       "s3api list-objects-v2",
-      "s3api put-bucket-encryption",
-      "s3api put-bucket-ownership-controls",
       "s3api put-bucket-policy",
-      "s3api put-bucket-tagging",
       "s3api put-bucket-versioning",
       "s3api put-object",
-      "s3api put-public-access-block",
       "sts get-caller-identity",
       "configure get",
       "--version"
