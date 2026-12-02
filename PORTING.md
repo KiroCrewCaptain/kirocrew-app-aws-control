@@ -44,15 +44,19 @@ A fix released here bumps the patch version, so an installed copy shows the upda
   released here bumps the patch, see above), so adoption maps an existing built-in
   record onto this source one to one; `defaultEnabled` (`false`),
   `platform`, `permissions` (`api` for `/api/apps/aws-control` and
-  `/api/apps/aws-control/*`, `storage`, `network`, `jobs`, `awsCli`), and every display field.
+  `/api/apps/aws-control/*`, `storage`, `network`, `jobs`, `awsCli`, `hostData`), and every display field.
   `tests/test_manifest_contract.py` compares them with the built-in's manifest
   (`tests/fixtures/builtin-app.json`). `awsCli` (App Kit level 33, the AWS CLI through
   the gateway's chokepoint with paid calls under the person's recorded consent) lists
   every operation the backend builds itself, the same list the built-in declares, so
   adoption sees no widening; the four bucket-hardening puts that the deploy engine's
   `_harden_bucket` runs for the drive are not on it (kirodotdev/KiroCrew#45587), and the
-  backend moves onto `ctx.aws_cli` in its own change. The app declares no agents, skills, MCP servers
-  or agent tools, as the built-in did not.
+  backend moves onto `ctx.aws_cli` in its own change. `hostData` lists `awsProfiles.read`,
+  `awsProfiles.edit` and `artifacts.read`, the same list the built-in declares: the deploy
+  profile registry read and edited under the registry's own lock (`ctx.aws_profiles`) and
+  the artifact library read-only (`ctx.artifact_library`), in place of `deploy.profiles`,
+  `deploy.iam` and `artifacts`; the backend moves onto them in its own change. The app
+  declares no agents, skills, MCP servers or agent tools, as the built-in did not.
 - Every route's path, method, validation and response shape, and both guard wrappers
   (`_guarded` on every route, `_mutating` on every write: restricted-session refusal and
   an audit row around each AWS write).

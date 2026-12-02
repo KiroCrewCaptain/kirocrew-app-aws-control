@@ -65,6 +65,11 @@
       "sts get-caller-identity",
       "configure get",
       "--version"
+    ],
+    "hostData": [
+      "awsProfiles.read",
+      "awsProfiles.edit",
+      "artifacts.read"
     ]
   },
   "tags": [
