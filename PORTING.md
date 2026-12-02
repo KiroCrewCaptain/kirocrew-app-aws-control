@@ -53,7 +53,7 @@ A fix released here bumps the patch version, so an installed copy shows the upda
   `_harden_bucket` runs for the drive are not on it (kirodotdev/KiroCrew#45587), and the
   backend moves onto `ctx.aws_cli` in its own change. `hostData` (App Kit level 39, the
   gateway's own records read or edited through the gateway, each entry shown at install;
-  level 40 for the `export.*` entries) lists `awsProfiles.read`, `awsProfiles.edit`,
+  level 41 for the `export.*` entries) lists `awsProfiles.read`, `awsProfiles.edit`,
   `artifacts.read`, `export.snapshot`, `export.sessions` and `export.conversations`, the
   same list the built-in declares: the deploy profile registry read and edited under the
   registry's own lock (`ctx.aws_profiles`), the artifact library read-only
@@ -321,12 +321,12 @@ later release, after gaps 2, 3 and 4 above are closed.
 
 1. Push the port here and let CI go green. Call the full 40-hex SHA `C`.
 2. In the Kiro Crew release PR that adds the pin, run
-   `python3 scripts/adoption_pin.py compute <this URL> C --min-sdk-level 40` and add the
+   `python3 scripts/adoption_pin.py compute <this URL> C --min-sdk-level 41` and add the
    row it prints (with `legacyNav` `{"route": "/aws-control", "icon": "Cloud"}`) to
    `src/kiro_crew/apps/adoption-pins.json` (`compute` writes `1` without the flag; this
-   copy declares `permissions.hostData` with `export.*` entries, App Kit level 40, above
+   copy declares `permissions.hostData` with `export.*` entries, App Kit level 41, above
    `awsCli` at 33 and `ctx.lifecycle` at 2, and `verify` refuses a pin below the level the
-   tree uses, so a host below level 40 keeps the built-in); then
+   tree uses, so a host below level 41 keeps the built-in); then
    `python3 scripts/adoption_pin.py verify`.
 3. The KiroCrewApps row for `aws-control` switches to `"type": "git"`, this URL,
    `"ref": "C"`, never a branch name.
