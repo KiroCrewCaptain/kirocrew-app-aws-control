@@ -52,13 +52,16 @@ A fix released here bumps the patch version, so an installed copy shows the upda
   adoption sees no widening; the four bucket-hardening puts that the deploy engine's
   `_harden_bucket` runs for the drive are not on it (kirodotdev/KiroCrew#45587), and the
   backend moves onto `ctx.aws_cli` in its own change. `hostData` (App Kit level 39, the
-  gateway's own records read or edited through the gateway, each entry shown at install)
-  lists `awsProfiles.read`, `awsProfiles.edit` and `artifacts.read`, the same list the
-  built-in declares: the deploy profile registry read and edited under the registry's own
-  lock (`ctx.aws_profiles`) and the artifact library read-only (`ctx.artifact_library`), in
-  place of `deploy.profiles`, `deploy.iam` and `artifacts`; the backend moves onto them in
-  its own change. The app declares no agents, skills, MCP servers or agent tools, as the
-  built-in did not.
+  gateway's own records read or edited through the gateway, each entry shown at install;
+  level 41 for the `export.*` entries) lists `awsProfiles.read`, `awsProfiles.edit`,
+  `artifacts.read`, `export.snapshot`, `export.sessions` and `export.conversations`, the
+  same list the built-in declares: the deploy profile registry read and edited under the
+  registry's own lock (`ctx.aws_profiles`), the artifact library read-only
+  (`ctx.artifact_library`), and the redacted snapshot, sessions and conversation copies the
+  gateway makes into this app's own folder (`ctx.host_exports`), in place of
+  `deploy.profiles`, `deploy.iam`, `artifacts`, `snapshot` and the session and conversation
+  store readers; the backend moves onto them in its own change. The app declares no
+  agents, skills, MCP servers or agent tools, as the built-in did not.
 - Every route's path, method, validation and response shape, and both guard wrappers
   (`_guarded` on every route, `_mutating` on every write: restricted-session refusal and
   an audit row around each AWS write).
@@ -318,12 +321,13 @@ later release, after gaps 2, 3 and 4 above are closed.
 
 1. Push the port here and let CI go green. Call the full 40-hex SHA `C`.
 2. In the Kiro Crew release PR that adds the pin, run
-   `python3 scripts/adoption_pin.py compute <this URL> C --min-sdk-level 39` and add the
+   `python3 scripts/adoption_pin.py compute <this URL> C --min-sdk-level 41` and add the
    row it prints (with `legacyNav` `{"route": "/aws-control", "icon": "Cloud"}`) to
    `src/kiro_crew/apps/adoption-pins.json` (`compute` writes `1` without the flag; this
-   copy declares `permissions.hostData`, App Kit level 39, above `awsCli` at 33 and
-   `ctx.lifecycle` at 2, and `verify` refuses a pin below the level the tree uses, so a
-   host below level 39 keeps the built-in); then `python3 scripts/adoption_pin.py verify`.
+   copy declares `permissions.hostData` with `export.*` entries, App Kit level 41, above
+   `awsCli` at 33 and `ctx.lifecycle` at 2, and `verify` refuses a pin below the level the
+   tree uses, so a host below level 41 keeps the built-in); then
+   `python3 scripts/adoption_pin.py verify`.
 3. The KiroCrewApps row for `aws-control` switches to `"type": "git"`, this URL,
    `"ref": "C"`, never a branch name.
 4. Check both name the same `C` and that GitHub serves it.
