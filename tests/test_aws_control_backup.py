@@ -176,6 +176,49 @@ class TestRunSnapshotBackup:
         authz.assert_not_called()
         put_file.assert_not_called()
 
+    @pytest.mark.parametrize("can_pin", [False, True])
+    def test_real_snapshot_engine_stages_by_the_platforms_own_mode(
+        self, can_pin, tmp_path, monkeypatch
+    ):
+        # The real engine, not a stand-in: a platform that cannot pin the walk (Windows)
+        # refuses to stage unless the caller asks for the by-name one, so the run must ask
+        # there -- and only there. Reporting the capability as absent reaches that path on
+        # any host. The run is stopped at the engine's return, before any upload.
+        from kiro_crew import pinned_fs
+
+        monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: can_pin)
+        home = tmp_path / "home"
+        (home / "workspace").mkdir(parents=True)
+        (home / "workspace" / "note.md").write_text("hello\n", encoding="utf-8")
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+        real = backup.snapshot_main
+        seen: dict = {}
+
+        class _Stop(Exception):
+            pass
+
+        def build_then_stop(argv):
+            seen["argv"] = list(argv)
+            seen["rc"] = real(argv)
+            assert seen["rc"] == 0, "the snapshot engine refused to stage"
+            archive = sorted(Path(argv[0]).glob("kirocrew-snapshot-*.tar.gz"))[-1]
+            with tarfile.open(archive, "r:gz") as tf:
+                member = next(m for m in tf.getmembers() if m.name.endswith("MANIFEST.json"))
+                seen["staging"] = json.loads(tf.extractfile(member).read())["staging"]
+            raise _Stop
+
+        with (
+            mock.patch.object(backup, "snapshot_main", side_effect=build_then_stop),
+            mock.patch.object(backup.storage, "put_file") as put_file,
+        ):
+            with pytest.raises(_Stop):
+                backup.run_snapshot_backup(
+                    ACCOUNT, "p", "us-west-2", "bkt", caller=backup.CALLER_OWNER
+                )
+        put_file.assert_not_called()
+        assert ("--allow-unpinned-staging" in seen["argv"]) is (not can_pin)
+        assert seen["staging"] == ("pinned" if can_pin else "unpinned")
+
     def test_snapshot_build_producing_no_archive_raises(self):
         # rc==0 but the engine left no tarball in the temp dir: the glob is
         # empty and the run must fail rather than push nothing.

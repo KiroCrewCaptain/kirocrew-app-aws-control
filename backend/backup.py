@@ -254,10 +254,22 @@ def run_snapshot_backup(
     account: str, profile: str, region: str, bucket: str, *, caller: str
 ) -> dict[str, Any]:
     """Build a snapshot archive and push it. Returns the run record."""
+    # Read per call (the host module is looked up NOW), so a test's patch of the host's
+    # capability answer is what this sees.
+    from ._host import pinned_fs
+
     identity = install_identity()
     with storage.pinned_staging("kc-backup-") as (tmp_dir, dir_fd):
         tmp = str(tmp_dir)
-        rc = snapshot_main([tmp, "--keep", "1"])
+        argv = [tmp, "--keep", "1"]
+        if not pinned_fs.supports_pinned_tree_walk():
+            # Windows cannot open a directory relative to a descriptor, and the snapshot
+            # engine refuses to stage there unless the caller says a by-name walk is
+            # acceptable. The archive's MANIFEST.json then records ``staging: unpinned``.
+            # Asked only where the platform needs it, so a platform that can pin keeps
+            # the pinned walk.
+            argv.append("--allow-unpinned-staging")
+        rc = snapshot_main(argv)
         if rc != 0:
             raise RuntimeError(f"snapshot build failed (rc={rc})")
         archives = sorted(Path(tmp).glob("kirocrew-snapshot-*.tar.gz"))
