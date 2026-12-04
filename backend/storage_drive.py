@@ -213,9 +213,10 @@ def create_drive(
     this profile and region. Then the bucket is created through it, and after
     the owner check and the TLS-only policy the gateway runs the whole lockdown
     on it: versioning, the public access block, ownership controls, encryption
-    and, last, the discovery tags. A step that fails raises its ``AWSError``
-    naming the step, and nothing after it runs. Without ``aws`` the same steps
-    run through the host functions.
+    and, last, the discovery tags. A refused hardening, or a step that fails
+    (nothing after it runs), raises ``AWSError`` naming the bucket, which is
+    never tagged and so never discovered as a drive. Without ``aws`` the same
+    steps run through the host functions.
 
     Recovery-safe: if a prior attempt created the bucket but died before
     tagging, discovery misses it — acceptable at this stage because the opaque
@@ -269,8 +270,26 @@ def create_drive(
             exc,
         )
     if aws is not None:
-        # Versioning first, the tags last, every setting the gateway's own.
-        aws.harden_bucket(bucket)
+        # Versioning first, the tags last, every setting the gateway's own. A refusal
+        # (nothing of the hardening ran) or a failed step (the steps after it did not
+        # run) leaves a bucket without the discovery tags, so `find_drive` never
+        # returns it; the create fails naming it, so the owner can remove it.
+        try:
+            aws.harden_bucket(bucket)
+        except getattr(aws, "Refused", ()) as exc:
+            reason = str(getattr(exc, "reason", "") or "refused")
+            raise AWSError(
+                f"bucket {bucket} was created, but the gateway refused to harden it "
+                f"({reason}). It has no drive tags, so it is not a drive and holds "
+                f"nothing: run Create drive again for a new one, and remove this bucket."
+            ) from exc
+        except AWSError as exc:
+            raise AWSError(
+                f"bucket {bucket} was created, but hardening it stopped: {exc}. It has "
+                f"no drive tags, so it is not a drive and holds nothing: fix the cause, "
+                f"run Create drive again for a new one, and remove this bucket.",
+                missing_statement=getattr(exc, "missing_statement", None),
+            ) from exc
         return bucket
     _harden_bucket(
         bucket,

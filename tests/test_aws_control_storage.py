@@ -348,6 +348,13 @@ class TestCreateDrive:
 class _GatewayAwsCli:
     """``ctx.aws_cli`` as a level-48 gateway offers it, recording each call."""
 
+    class Refused(PermissionError):
+        """``ctx.aws_cli.Refused``: nothing of the refused call ran."""
+
+        def __init__(self, reason: str) -> None:
+            super().__init__(reason)
+            self.reason = reason
+
     def __init__(self, calls: list, harden_error: Exception | None = None) -> None:
         self.calls = calls
         self.harden_error = harden_error
@@ -425,11 +432,71 @@ class TestCreateDriveThroughTheGateway:
         args = calls[0][1][0]
         assert "--region" not in args and "--create-bucket-configuration" not in args
 
-    def test_a_failed_hardening_step_fails_the_create(self):
-        error = AWSError("s3:PutEncryptionConfiguration failed: AccessDenied")
-        with pytest.raises(AWSError) as raised:
-            self._run_create("us-west-2", harden_error=error)
-        assert raised.value is error
+    BUCKET = "kirocrew-drive-0123456789ab"
+
+    def _create_failing(self, harden_error: Exception):
+        """Run the create with a hardening that raises; ``(error, calls)``."""
+        calls: list[tuple[str, object]] = []
+        aws = _GatewayAwsCli(calls, harden_error)
+
+        def checked(args, profile, *, action, timeout=30):
+            calls.append(("checked", args))
+            return ""
+
+        def run_aws(args, profile, timeout=30):
+            calls.append(("run_aws", args))
+            return 0, "", ""
+
+        with (
+            mock.patch.object(storage, "new_bucket_name", return_value=self.BUCKET),
+            mock.patch.object(storage, "_checked", side_effect=checked),
+            mock.patch.object(
+                storage, "_harden_bucket", side_effect=lambda *a: calls.append(("private", a))
+            ),
+            mock.patch.object(storage.engine, "run_aws", side_effect=run_aws),
+            pytest.raises(AWSError) as raised,
+        ):
+            storage.create_drive("p", "us-west-2", "123456789012", aws=aws, consent=self.TICKET)
+        return raised.value, calls
+
+    def test_a_failed_hardening_step_fails_the_create_naming_the_bucket(self):
+        error = AWSError(
+            "s3:PutEncryptionConfiguration failed: AccessDenied", missing_statement="DriveS3"
+        )
+        failed, _calls = self._create_failing(error)
+        message = str(failed)
+        assert self.BUCKET in message
+        assert "s3:PutEncryptionConfiguration failed" in message, "the step is named"
+        assert "not a drive" in message and "Create drive again" in message
+        assert failed.missing_statement == "DriveS3"
+        assert failed.__cause__ is error
+
+    def test_a_refused_hardening_fails_the_create_naming_the_bucket(self):
+        refusal = _GatewayAwsCli.Refused("not_just_created")
+        failed, _calls = self._create_failing(refusal)
+        message = str(failed)
+        assert self.BUCKET in message and "not_just_created" in message
+        assert "not a drive" in message and "Create drive again" in message
+        assert failed.__cause__ is refusal
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            AWSError("s3:PutBucketTagging failed: AccessDenied"),
+            _GatewayAwsCli.Refused("not_enabled"),
+        ],
+        ids=["step-failed", "refused"],
+    )
+    def test_a_stopped_hardening_leaves_the_bucket_undiscoverable(self, error):
+        """The app never tags the bucket itself and runs nothing after the hardening, so
+        the bucket never carries the tags discovery requires."""
+        _failed, calls = self._create_failing(error)
+        assert calls[-1] == ("aws.harden_bucket", self.BUCKET), "nothing ran after it"
+        assert not any(k == "private" for k, _a in calls)
+        assert not any(
+            k in ("checked", "run_aws") and a[:2] == ["s3api", "put-bucket-tagging"]
+            for k, a in calls
+        )
 
 
 class TestEnsureTlsOnlyPolicy:
