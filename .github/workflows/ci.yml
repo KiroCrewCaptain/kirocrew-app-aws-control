@@ -56,8 +56,7 @@ jobs:
         run: python -m flake8 backend tests conftest.py
 
       - name: Run tests
-        # The backend suite (tests/) and the crew bundle producer's suite
-        # (crew/packaging/tests/), both from pytest.ini's testpaths.
+        # The backend suite (tests/), pytest.ini's testpaths.
         run: python -m pytest
 
   # The crew container runtime's own suite. It needs the image's dependencies
