@@ -345,6 +345,93 @@ class TestCreateDrive:
         assert policy["Statement"][0]["Resource"][0] == f"arn:aws-us-gov:s3:::{bucket}"
 
 
+class _GatewayAwsCli:
+    """``ctx.aws_cli`` as a level-48 gateway offers it, recording each call."""
+
+    def __init__(self, calls: list, harden_error: Exception | None = None) -> None:
+        self.calls = calls
+        self.harden_error = harden_error
+
+    def checked(self, args, profile, *, action, consent=None, timeout=30):
+        self.calls.append(("aws.checked", (list(args), profile, action, consent)))
+        return ""
+
+    def harden_bucket(self, bucket):
+        self.calls.append(("aws.harden_bucket", bucket))
+        if self.harden_error is not None:
+            raise self.harden_error
+        return ("s3:PutBucketVersioning", "s3:PutBucketTagging")
+
+
+class TestCreateDriveThroughTheGateway:
+    """On a gateway with ``ctx.aws_cli.harden_bucket``, the gateway makes and locks
+    down the drive bucket; the private hardening and versioning are never called."""
+
+    TICKET = object()
+
+    def _run_create(self, region: str, harden_error: Exception | None = None):
+        calls: list[tuple[str, object]] = []
+        aws = _GatewayAwsCli(calls, harden_error)
+
+        def checked(args, profile, *, action, timeout=30):
+            calls.append(("checked", args))
+            return ""
+
+        def harden(*_args):
+            calls.append(("private harden", None))
+
+        def run_aws(args, profile, timeout=30):
+            calls.append(("run_aws", args))
+            return 0, "", ""
+
+        with (
+            mock.patch.object(storage, "_checked", side_effect=checked),
+            mock.patch.object(storage, "_harden_bucket", side_effect=harden),
+            mock.patch.object(storage.engine, "run_aws", side_effect=run_aws),
+        ):
+            bucket = storage.create_drive(
+                "p", region, "123456789012", aws=aws, consent=self.TICKET
+            )
+        return bucket, calls
+
+    def test_the_gateway_creates_the_bucket_and_hardens_it_last(self):
+        bucket, calls = self._run_create("us-west-2")
+        kinds = [k for k, _a in calls]
+        assert kinds == ["aws.checked", "run_aws", "run_aws", "checked", "aws.harden_bucket"]
+        args, profile, action, consent = calls[0][1]
+        assert args == [
+            "s3api",
+            "create-bucket",
+            "--bucket",
+            bucket,
+            "--create-bucket-configuration",
+            "LocationConstraint=us-west-2",
+        ]
+        assert (profile, action, consent) == ("p", "s3:CreateBucket", self.TICKET)
+        assert calls[1][1][:2] == ["s3api", "head-bucket"], "the owner check comes first"
+        assert calls[3][1][:2] == ["s3api", "put-bucket-policy"], "then the TLS-only policy"
+        assert calls[-1] == ("aws.harden_bucket", bucket)
+
+    def test_no_private_hardening_or_versioning_runs(self):
+        _bucket, calls = self._run_create("us-west-2")
+        assert ("private harden", None) not in calls
+        assert not any(
+            k == "checked" and a[:2] == ["s3api", "put-bucket-versioning"] for k, a in calls
+        )
+
+    def test_the_create_names_no_region_and_us_east_1_no_location(self):
+        # The gateway appends the ticket's region itself and refuses a `--region`.
+        _bucket, calls = self._run_create("us-east-1")
+        args = calls[0][1][0]
+        assert "--region" not in args and "--create-bucket-configuration" not in args
+
+    def test_a_failed_hardening_step_fails_the_create(self):
+        error = AWSError("s3:PutEncryptionConfiguration failed: AccessDenied")
+        with pytest.raises(AWSError) as raised:
+            self._run_create("us-west-2", harden_error=error)
+        assert raised.value is error
+
+
 class TestEnsureTlsOnlyPolicy:
     """Existing drives get the TLS-only statement merged into whatever policy they hold."""
 

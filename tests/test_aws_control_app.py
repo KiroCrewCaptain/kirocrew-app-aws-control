@@ -119,6 +119,14 @@ def _snapshot_of(
         return asyncio.run(accounts_mod.list_accounts(refresh=True))
 
 
+class _GatewayRefused(PermissionError):
+    """``ctx.aws_cli.Refused``: the gateway refused a call, and nothing of it ran."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 # Aggregation
 
 
@@ -991,6 +999,58 @@ class TestDriveGuards:
             )
         assert _payload(resp) == {"created": True, "bucket": "kirocrew-drive-abc"}
         create.assert_called_once()
+
+    def _bootstrap_through_the_gateway(self, aws, create):
+        from backend.routes_parts import drive as drive_mod
+
+        handlers = _registered()
+        p1, p2, p3 = _enabled_owner_env()
+        with (
+            p1,
+            p2,
+            p3,
+            mock.patch.object(
+                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+            ),
+            mock.patch.object(routes_mod.storage_mod, "find_drive", return_value=None),
+            mock.patch.object(routes_mod.storage_mod, "create_drive", create),
+            mock.patch.object(drive_mod, "bucket_hardening", return_value=aws),
+        ):
+            req = _request("POST", f"/drive/{ACCOUNT}/bootstrap", match_info={"account": ACCOUNT})
+            req.json = AsyncMock(return_value={"confirm": True})  # type: ignore[method-assign]
+            return asyncio.run(
+                handlers[("POST", "/drive/{account}/bootstrap")](req)  # type: ignore[operator]
+            )
+
+    def test_bootstrap_creates_through_the_gateway_under_its_ticket(self):
+        ticket = object()
+        aws = mock.Mock(Refused=_GatewayRefused, authorize=AsyncMock(return_value=ticket))
+        create = mock.Mock(return_value="kirocrew-drive-abc")
+        resp = self._bootstrap_through_the_gateway(aws, create)
+        assert _payload(resp) == {"created": True, "bucket": "kirocrew-drive-abc"}
+        aws.authorize.assert_awaited_once_with("s3", profile="prof", region="us-west-2")
+        create.assert_called_once_with("prof", "us-west-2", ACCOUNT, aws=aws, consent=ticket)
+
+    def test_bootstrap_without_a_gateway_ticket_creates_nothing(self):
+        aws = mock.Mock(Refused=_GatewayRefused, authorize=AsyncMock(return_value=None))
+        create = mock.Mock(return_value="kirocrew-drive-abc")
+        resp = self._bootstrap_through_the_gateway(aws, create)
+        assert resp.status == 409
+        assert _payload(resp)["code"] == "aws_consent_required"
+        create.assert_not_called()
+
+    def test_a_gateway_refusal_answers_its_reason(self):
+        aws = mock.Mock(Refused=_GatewayRefused, authorize=AsyncMock(return_value=object()))
+        create = mock.Mock(side_effect=_GatewayRefused("not_approved"))
+        resp = self._bootstrap_through_the_gateway(aws, create)
+        assert resp.status == 403
+        assert _payload(resp)["code"] == "not_approved"
+
+    def test_bootstrap_on_an_older_gateway_creates_through_the_host(self):
+        create = mock.Mock(return_value="kirocrew-drive-abc")
+        resp = self._bootstrap_through_the_gateway(None, create)
+        assert _payload(resp) == {"created": True, "bucket": "kirocrew-drive-abc"}
+        create.assert_called_once_with("prof", "us-west-2", ACCOUNT)
 
     def test_every_mutation_refuses_a_restricted_session(self):
         handlers = _registered()

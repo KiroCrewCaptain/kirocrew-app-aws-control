@@ -36,6 +36,7 @@ change):
 | kirodotdev/KiroCrew#36568 and #37348 (tests only): the two real-bundle fingerprint tests step the snapshot engine's clock one second per build and stamp tar member mtimes instead of sleeping, and three test comments are tightened. kirodotdev/KiroCrew#31863 (tests only) is not carried: it swaps the AWS example key fixtures for generated ones from a Kiro Crew test helper this repository cannot import, and on the host this suite pins the example key is still redacted, so these tests stay as they are | `tests/test_aws_control_backup_unchanged.py`, `tests/test_aws_control_backup_job.py`, `tests/test_aws_control_backup_retry_backoff.py`, `tests/test_aws_control_hooks.py` |
 | kirodotdev/KiroCrew#43265 (open there; this change lands here first, as Kiro Crew's adopted-app check asks): the Drive file menus of the list, the grid and the search results also record their trigger on a click with no pointer or key event (a screen reader's activation, Switch Control, `element.click()`), so focus returns to it after the Share or Move dialog closes | `ui/src/DrivePageFilesViews.tsx`, `ui/tests/DrivePage.fileActions.test.tsx`, `ui/dist/index.mjs` |
 | kirodotdev/KiroCrew#46734 (open there; this change lands here first, as Kiro Crew's adopted-app check asks): packaging a crew is Kiro Crew's own deployment capability (`kiro_crew.crew_packaging`, run as `kirocrew crew-bundle`), so the wheel copy's `crew/packaging/` and its suite leave the app, the `crew_runtime` provider drops `bundle_digest` (Kiro Crew's MicroVM lane takes the digest from its own builder), and the `crew/__init__.py` docstring says what the tree holds. This app now only consumes the bundle that command writes | `crew/packaging/` (deleted), `backend/seams.py`, `crew/__init__.py`, `tests/test_external_seams.py`, `tests/test_no_host_imports.py`, `pytest.ini`, `.github/workflows/ci.yml` |
+| kirodotdev/KiroCrew#47474 (lands there first): on a gateway at App Kit level 48, "Create drive" creates the bucket through `ctx.aws_cli` under an S3 ticket the gateway issues, and the gateway hardens that bucket itself with `ctx.aws_cli.harden_bucket` (versioning, the public access block, ownership controls, encryption, then the discovery tags), so the drive does not reach `_harden_bucket`. A gateway refusal answers 403 with its reason; an older gateway keeps the host path unchanged | `backend/_host.py`, `backend/storage_drive.py`, `backend/routes_parts/drive.py`, `tests/test_aws_control_storage.py`, `tests/test_aws_control_app.py` |
 
 A fix released here bumps the patch version, so an installed copy shows the update.
 
@@ -51,7 +52,11 @@ A fix released here bumps the patch version, so an installed copy shows the upda
   the gateway's chokepoint with paid calls under the person's recorded consent) lists
   every operation the backend builds itself, the same list the built-in declares, so
   adoption sees no widening; the four bucket-hardening puts that the deploy engine's
-  `_harden_bucket` runs for the drive are not on it (kirodotdev/KiroCrew#45587), and the
+  `_harden_bucket` runs for the drive are not on it. On a gateway at App Kit level 48,
+  "Create drive" creates the bucket through `ctx.aws_cli` and the gateway hardens it with
+  `ctx.aws_cli.harden_bucket` (versioning, the public access block, ownership controls,
+  encryption, then the discovery tags, every setting the gateway's own), and creating a
+  drive there does not reach `_harden_bucket`; an older gateway keeps the host path. The rest of the
   backend moves onto `ctx.aws_cli` in its own change. `hostData` (App Kit level 39, the
   gateway's own records read or edited through the gateway, each entry shown at install;
   level 41 for the `export.*` entries) lists `awsProfiles.read`, `awsProfiles.edit`,
@@ -124,7 +129,7 @@ with a refusing stand-in when the gateway lacks it.
 
 | Module | Names | What it is | The seam it needs |
 |---|---|---|---|
-| `kiro_crew.deploy`, `kiro_crew.deploy.engine` | `engine`, `iam`, `profiles`; `AWSError`, `_checked`, `_harden_bucket` | The single AWS CLI chokepoint every S3 / STS / Cost Explorer call goes through, its error type and bucket hardening; the deploy profile registry the accounts pane lists and edits; the drive-tier IAM policy renderer | An AWS SDK seam (run an AWS CLI call under a named profile; read and edit the profile registry) |
+| `kiro_crew.deploy`, `kiro_crew.deploy.engine` | `engine`, `iam`, `profiles`; `AWSError`, `_checked`, `_harden_bucket` | The single AWS CLI chokepoint every S3 / STS / Cost Explorer call goes through, its error type and bucket hardening; the deploy profile registry the accounts pane lists and edits; the drive-tier IAM policy renderer | An AWS SDK seam (run an AWS CLI call under a named profile; read and edit the profile registry). The drive's hardening has one: `ctx.aws_cli.harden_bucket` (level 48), used when the gateway offers it |
 | `kiro_crew.aws_consent` | module | The paid-service consent gate (`refuse_and_log`, `probe_identity`, `GATED_SERVICES`) every handler runs before reaching AWS | A consent seam for an app's own paid services |
 | `kiro_crew.dashboard.handlers.aws_consent` | `api_aws_consent_get`, `_post`, `_delete` | The consent card's three handlers, behind the new `/consent` routes | The same consent seam, or the card on the SDK |
 | `kiro_crew.dashboard.handlers._shared` | `_is_restricted_session` | The restricted-session refusal every write runs | A public restricted-session predicate on the context |
@@ -323,12 +328,13 @@ later release, after gaps 2, 3 and 4 above are closed.
 
 1. Push the port here and let CI go green. Call the full 40-hex SHA `C`.
 2. In the Kiro Crew release PR that adds the pin, run
-   `python3 scripts/adoption_pin.py compute <this URL> C --min-sdk-level 41` and add the
+   `python3 scripts/adoption_pin.py compute <this URL> C --min-sdk-level 48` and add the
    row it prints (with `legacyNav` `{"route": "/aws-control", "icon": "Cloud"}`) to
    `src/kiro_crew/apps/adoption-pins.json` (`compute` writes `1` without the flag; this
-   copy declares `permissions.hostData` with `export.*` entries, App Kit level 41, above
-   `awsCli` at 33 and `ctx.lifecycle` at 2, and `verify` refuses a pin below the level the
-   tree uses, so a host below level 41 keeps the built-in); then
+   copy reads `ctx.aws_cli.harden_bucket`, App Kit level 48, above `permissions.hostData`
+   with `export.*` entries at 41, `awsCli` at 33 and `ctx.lifecycle` at 2, and `verify`
+   refuses a pin below the level the tree uses, so a host below level 48 keeps the
+   built-in); then
    `python3 scripts/adoption_pin.py verify`.
 3. The KiroCrewApps row for `aws-control` switches to `"type": "git"`, this URL,
    `"ref": "C"`, never a branch name.
