@@ -35,6 +35,7 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "_facade_mirror",
         "aws_consent",
         "hooks",
+        "pinned_fs",
         "platform_compat",
         "snapshot",
         "snapshot_redact",
