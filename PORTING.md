@@ -35,6 +35,7 @@ change):
 | kirodotdev/KiroCrew#33806: the backup name Save and the rename Save stay focusable while their write runs, and Enter or a second press does not start another write | `ui/src/DrivePageBackup.tsx`, `ui/src/DrivePageFilesViews.tsx`, `ui/src/useDrivePageFiles.ts`, `ui/tests/DrivePage.backup.test.tsx`, `ui/tests/DrivePage.fileActions.test.tsx`, `ui/tests/DrivePage.previewSearch.test.tsx` |
 | kirodotdev/KiroCrew#36568 and #37348 (tests only): the two real-bundle fingerprint tests step the snapshot engine's clock one second per build and stamp tar member mtimes instead of sleeping, and three test comments are tightened. kirodotdev/KiroCrew#31863 (tests only) is not carried: it swaps the AWS example key fixtures for generated ones from a Kiro Crew test helper this repository cannot import, and on the host this suite pins the example key is still redacted, so these tests stay as they are | `tests/test_aws_control_backup_unchanged.py`, `tests/test_aws_control_backup_job.py`, `tests/test_aws_control_backup_retry_backoff.py`, `tests/test_aws_control_hooks.py` |
 | kirodotdev/KiroCrew#43265 (open there; this change lands here first, as Kiro Crew's adopted-app check asks): the Drive file menus of the list, the grid and the search results also record their trigger on a click with no pointer or key event (a screen reader's activation, Switch Control, `element.click()`), so focus returns to it after the Share or Move dialog closes | `ui/src/DrivePageFilesViews.tsx`, `ui/tests/DrivePage.fileActions.test.tsx`, `ui/dist/index.mjs` |
+| kirodotdev/KiroCrew#46734 (open there; this change lands here first, as Kiro Crew's adopted-app check asks): packaging a crew is Kiro Crew's own deployment capability (`kiro_crew.crew_packaging`, run as `kirocrew crew-bundle`), so the wheel copy's `crew/packaging/` and its suite leave the app, the `crew_runtime` provider drops `bundle_digest` (Kiro Crew's MicroVM lane takes the digest from its own builder), and the `crew/__init__.py` docstring says what the tree holds. This app now only consumes the bundle that command writes | `crew/packaging/` (deleted), `backend/seams.py`, `crew/__init__.py`, `tests/test_external_seams.py`, `tests/test_no_host_imports.py`, `pytest.ini`, `.github/workflows/ci.yml` |
 
 A fix released here bumps the patch version, so an installed copy shows the update.
 
@@ -138,18 +139,19 @@ with a refusing stand-in when the gateway lacks it.
 | `kiro_crew.apps.manager` | `app_data_dir` | `ctx.data_dir` before a context is bound (an import-time read) | (none needed once every read is in a hook) |
 | `kiro_crew.atomic_write`, `kiro_crew.owner_only_files`, `kiro_crew.platform_compat`, `kiro_crew.loop_lock`, `kiro_crew._sqlite_compat`, `kiro_crew._facade_mirror`, `kiro_crew.dashboard.body_numbers` | `atomic_write`; `mkdirs_owner_only`; `file_lock`, `first_linked_ancestor`, `is_link_or_junction`, `open_lock_file`; `LoopBoundLock`; `sqlite3`; module; `body_int` | File, lock, link and body helpers with no policy | A public file/lock helper module in the SDK |
 
-`crew/` is not in the table. Its bundle producer (`crew/packaging/`) is a host-side tool
-and its runtime (`crew/runtime/container/`) is the container image's own program; both
-import Kiro Crew as a library on purpose, as they did in the wheel.
+`crew/` is not in the table. Its runtime (`crew/runtime/container/`) is the container
+image's own program and imports Kiro Crew as a library on purpose, as it did in the
+wheel. The bundle that image copies in is written by Kiro Crew's own `kirocrew
+crew-bundle`; this repository carries no bundle builder.
 
 ## The crew tree
 
-`crew/runtime/` is the Docker build context the remote-crew images are built from, and
-`crew/packaging/build.py` computes the bundle digest the image cache keys on. Kiro
-Crew's MicroVM lane reaches both through the `crew_runtime` seam this app registers,
-so after adoption the image is built from this repository's copy. Two test files
-changed: `crew/packaging/tests/test_pipeline_composition.py` imports the producer as
-`crew.packaging.build` (the repository root, not `src/`, is the import root), and
+`crew/runtime/` is the Docker build context the remote-crew images are built from. Kiro
+Crew's MicroVM lane reaches it through the `crew_runtime` seam this app registers, so
+after adoption the image is built from this repository's copy. The bundle the image
+copies in, and the digest its cache keys on, are Kiro Crew's: `kirocrew crew-bundle`
+(`kiro_crew.crew_packaging`) writes the bundle, and the lane takes the digest from that
+builder, so the provider answers `runtime_dir` only. One test file changed:
 `crew/runtime/container_tests/test_microvm_guest_hardening.py` reads the MicroVM base
 template from the installed `kiro_crew` package instead of a sibling path.
 
@@ -183,13 +185,13 @@ the page imported is replaced under `ui/src/host/`:
 | `test/test_aws_control_*.py` (29 files) and their helpers | `tests/` | Imports moved to `backend.*`; the route-table builders read `register_routes(ctx)` records (`tests/harness.py`); patches of `is_owner_dashboard_request` patch `_owner_refusal`; the owner refusal asserts `owner_only`; the contract table gained the three `/consent` routes; the hook tests start with a level-2 context; the composition guards scan this repository's layout. |
 | `test/test_core_aws_control_decoupling.py` | (stays in Kiro Crew) | It checks that core does not import the app. |
 | `src/.../aws_control/tests/test_aws_control_windows.py` | `tests/test_aws_control_windows.py` | Reads this repository's manifest; the discovery case serializes the parsed manifest instead of built-in discovery. |
-| `crew/packaging/tests/`, `crew/runtime/container_tests/` | same paths | The two path fixes above. The container suite runs in its own CI job with the image's dependencies and `CREW_CONTAINER_TESTS_REQUIRED=1`, as Kiro Crew's lane did. |
+| `crew/runtime/container_tests/` | same path | The path fix above. The container suite runs in its own CI job with the image's dependencies and `CREW_CONTAINER_TESTS_REQUIRED=1`, as Kiro Crew's lane did. |
 | (none) | `tests/test_no_host_imports.py`, `tests/test_manifest_contract.py`, `tests/test_external_seams.py` | No `kiro_crew` import outside the shim and the table pinned; the manifest's parity with the built-in, the bundle's imports, hooks that resolve, no model id; the route records, the lifecycle and owner gates, `ctx.job`, `ctx.audit`, the seam registration, and the consent routes' narrowing. |
 | `website/src/apps/aws-control/*.test.*` and the three `website/src/test/DrivePage.*` suites | `ui/tests/` | Run by vitest against stand-ins for the host SDK (`ui/tests/stubs/`). The preview suite asserts this page's renderer (fenced code to the host's markdown renderer, HTML shown as source, JSON pretty-printed) where the built-in's asserted the dashboard's viewers; the error-surface suite asserts the report the page hands the host's notice; the two `msw` suites use a local server. |
 | (none) | `ui/tests/hostAdapters.test.tsx` | Sub-routes on each mount, the consent calls' paths, the menu, the built-in's view-state key and query namespace, the catalogs' fallback. |
 
-`python -m pytest` runs the backend and crew-producer suites (2,800 tests);
-`crew/runtime/container_tests` adds 852 and the UI suite 450. All run offline.
+`python -m pytest` runs the backend suite; `crew/runtime/container_tests` adds 852 and
+the UI suite 450. All run offline.
 
 ## Remaining gaps
 

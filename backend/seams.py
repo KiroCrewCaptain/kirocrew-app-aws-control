@@ -4,8 +4,9 @@ Kiro Crew core asks three questions only this app can answer, and never imports
 the app to ask them (``kiro_crew.apps.seams``):
 
 * ``crew_runtime``: where the crew container runtime's Docker build context is
-  (``crew/runtime/``), and the digest the image cache keys a crew bundle on
-  (``crew/packaging/build.py``);
+  (``crew/runtime/``). The crew bundle that image copies in, and the digest the
+  image cache keys it on, are Kiro Crew's own (``kirocrew crew-bundle``), so this
+  app carries no bundle builder and provides no digest;
 * ``aws_account_policy``: which AWS profile an account-level paid service runs
   under, and what kind of sign-in a profile uses (``backend/accounts.py``);
 * ``transfer_staging``: a private directory under the sandbox-masked transfer
@@ -25,12 +26,8 @@ provider answers whether or not the app is enabled, as the built-in's did.
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
-import sys
 from contextlib import AbstractContextManager
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 #: The manifest name, which is the id every seam records its provider under.
@@ -44,46 +41,13 @@ APP_ROOT = Path(__file__).resolve().parents[1]
 #: ``container/``, ``vendor/``).
 CREW_RUNTIME_DIR = APP_ROOT / "crew" / "runtime"
 
-#: The crew bundle producer's package directory.
-CREW_PACKAGING_DIR = APP_ROOT / "crew" / "packaging"
-
-
-def _crew_packaging_build() -> ModuleType:
-    """``crew/packaging/build.py``, imported as a submodule of its own package.
-
-    In the gateway the app's tree is a synthetic package, so the producer is a
-    relative import away. Under a plain test run ``backend`` is a top-level package
-    and has no parent to import from, so the producer's package is loaded from its
-    directory under a private name instead. Either way it is the same file, and its
-    pipeline owners resolve relative to it.
-    """
-    parent = (__package__ or "").rpartition(".")[0]
-    if parent:
-        return importlib.import_module(f"{parent}.crew.packaging.build")
-    name = "_aws_control_crew_packaging"
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(
-            name,
-            CREW_PACKAGING_DIR / "__init__.py",
-            submodule_search_locations=[str(CREW_PACKAGING_DIR)],
-        )
-        if spec is None or spec.loader is None:
-            raise ImportError(f"cannot load the crew bundle producer from {CREW_PACKAGING_DIR}")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-    return importlib.import_module(f"{name}.build")
-
 
 class _CrewRuntime:
-    """``kiro_crew.apps.seams.CrewRuntime``, from ``crew/``."""
+    """``kiro_crew.apps.seams.CrewRuntime``, from ``crew/runtime/``."""
 
     @property
     def runtime_dir(self) -> Path:
         return CREW_RUNTIME_DIR
-
-    def bundle_digest(self, bundle_dir: Path) -> str:
-        return _crew_packaging_build().bundle_digest(bundle_dir)
 
 
 class _AwsAccountPolicy:

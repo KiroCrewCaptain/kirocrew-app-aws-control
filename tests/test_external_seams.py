@@ -215,10 +215,13 @@ class TestStartup:
         asyncio.run(_drive())
         assert ctx.health.status == "degraded"
 
-    def test_the_crew_bundle_digest_is_this_trees_producer(self, tmp_path):
-        build = seams._crew_packaging_build()
-        assert Path(build.__file__).resolve() == (seams.CREW_PACKAGING_DIR / "build.py").resolve()
-        assert callable(build.bundle_digest)
+    def test_the_crew_bundle_is_kiro_crews_not_this_trees(self):
+        """The bundle and its digest come from Kiro Crew's ``kirocrew crew-bundle``: this
+        tree ships no builder copy, and the runtime provider answers its directory only."""
+        provider = seams.PROVIDERS["SEAM_CREW_RUNTIME"]
+        assert provider.runtime_dir == seams.CREW_RUNTIME_DIR
+        assert not hasattr(provider, "bundle_digest")
+        assert not (seams.APP_ROOT / "crew" / "packaging").exists()
 
 
 class TestConsentRoutes:
