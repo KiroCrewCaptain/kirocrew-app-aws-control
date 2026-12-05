@@ -61,6 +61,7 @@
         "setup_creating": "Creating…",
         "setup_error": "Couldn't prepare the drive. Try again in a moment.",
         "setup_confirm_error": "Couldn't create the drive. Nothing was changed — check the permissions below and try again.",
+        "setup_confirm_error_bucket_left": "Couldn't finish creating the drive. The storage bucket “{{bucket}}” was created, but its security setup did not finish, so it is not a drive and holds nothing. Fix the cause (often a missing permission, shown below), create the drive again, and then delete that empty bucket in the S3 console.",
         "setup_policy_error": "Couldn't load the permissions to paste.",
         "setup_policy_label": "Show the exact permissions to paste",
         "library_all": "All",

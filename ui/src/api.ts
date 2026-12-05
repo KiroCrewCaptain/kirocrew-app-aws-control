@@ -52,15 +52,26 @@ const BASE = '/api/apps/aws-control'
  * raw body). An error surface passes it to `ErrorNotice`, which is what lets
  * "ask the agent" carry the real failure rather than the localised sentence the
  * reader saw. Undefined only for an error built outside `request` (tests).
+ *
+ * `body` is the failed response's JSON object (`{}` when it had none), for a
+ * surface that needs a field beside the code: Create drive reads its `bucket`,
+ * the bucket a create that stopped part-way left behind.
  */
 export class AwsControlError extends Error {
   readonly status: number
   readonly report?: ErrorReport
-  constructor(code: string, status: number, report?: ErrorReport) {
+  readonly body: Readonly<Record<string, unknown>>
+  constructor(
+    code: string,
+    status: number,
+    report?: ErrorReport,
+    body: Readonly<Record<string, unknown>> = {},
+  ) {
     super(code)
     this.name = 'AwsControlError'
     this.status = status
     this.report = report
+    this.body = body
   }
 }
 
@@ -107,8 +118,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch { /* unreadable body — the status-derived code stands */ }
     let code = `http_${res.status}`
     let prose = ''
+    let fields: Record<string, unknown> = {}
     try {
       const body = JSON.parse(text)
+      if (body && typeof body === 'object' && !Array.isArray(body)) fields = body
       if (body && typeof body.code === 'string') code = body.code
       const msg = body?.error ?? body?.detail ?? body?.message
       if (typeof msg === 'string' && msg.trim()) prose = msg
@@ -125,7 +138,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       endpoint: requestPath(res.url) ?? requestPath(url),
       detail: text,
     })
-    throw new AwsControlError(code, res.status, report)
+    throw new AwsControlError(code, res.status, report, fields)
   }
   return (await res.json()) as T
 }

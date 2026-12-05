@@ -63,6 +63,7 @@
         "setup_creating": "Creazione…",
         "setup_error": "Impossibile preparare il drive. Riprova tra un momento.",
         "setup_confirm_error": "Impossibile creare il drive. Nulla è stato modificato: controlla le autorizzazioni qui sotto e riprova.",
+        "setup_confirm_error_bucket_left": "Impossibile completare la creazione del drive. Il bucket di archiviazione «{{bucket}}» è stato creato, ma la sua configurazione di sicurezza non è stata completata, quindi non è un drive e non contiene nulla. Correggi la causa (spesso un'autorizzazione mancante, indicata qui sotto), crea di nuovo il drive e poi elimina quel bucket vuoto nella console S3.",
         "setup_policy_error": "Impossibile caricare le autorizzazioni da incollare.",
         "setup_policy_label": "Mostra i permessi esatti da incollare",
         "library_all": "Tutti",

@@ -363,7 +363,12 @@ def _safe_error(exc: BaseException) -> str:
 
 
 def _aws_failed(exc: AWSError) -> web.Response:
-    return web.json_response({"error": _safe_error(exc), "code": "aws_call_failed"}, status=502)
+    body = {"error": _safe_error(exc), "code": "aws_call_failed"}
+    if isinstance(exc, storage_mod.BucketLeftBehind):
+        # Create drive stopped after its bucket was made: the page names that bucket
+        # from this field instead of saying nothing was changed.
+        body["bucket"] = exc.bucket
+    return web.json_response(body, status=502)
 
 
 def _response_code(response: web.Response) -> str:

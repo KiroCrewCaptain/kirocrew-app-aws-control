@@ -63,6 +63,7 @@
         "setup_creating": "Criando…",
         "setup_error": "Não foi possível preparar o drive. Tente novamente em instantes.",
         "setup_confirm_error": "Não foi possível criar o drive. Nada foi alterado. Verifique as permissões abaixo e tente novamente.",
+        "setup_confirm_error_bucket_left": "Não foi possível concluir a criação do drive. O bucket de armazenamento “{{bucket}}” foi criado, mas a configuração de segurança dele não foi concluída, então ele não é um drive e não contém nada. Corrija a causa (muitas vezes uma permissão ausente, mostrada abaixo), crie o drive novamente e depois exclua esse bucket vazio no console do S3.",
         "setup_policy_error": "Não foi possível carregar as permissões para colar.",
         "setup_policy_label": "Mostrar as permissões exatas para colar",
         "library_all": "Todos",

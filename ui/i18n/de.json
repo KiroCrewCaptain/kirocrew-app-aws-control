@@ -62,6 +62,7 @@
         "setup_creating": "Wird erstellt…",
         "setup_error": "Das Laufwerk konnte nicht vorbereitet werden. Versuchen Sie es gleich noch einmal.",
         "setup_confirm_error": "Das Laufwerk konnte nicht erstellt werden. Es wurde nichts geändert – prüfen Sie die Berechtigungen unten und versuchen Sie es erneut.",
+        "setup_confirm_error_bucket_left": "Das Laufwerk konnte nicht fertig erstellt werden. Der Speicher-Bucket „{{bucket}}“ wurde angelegt, aber seine Sicherheitseinrichtung wurde nicht abgeschlossen. Er ist daher kein Laufwerk und enthält nichts. Beheben Sie die Ursache (oft eine fehlende Berechtigung, siehe unten), erstellen Sie das Laufwerk erneut und löschen Sie danach diesen leeren Bucket in der S3-Konsole.",
         "setup_policy_error": "Die einzufügenden Berechtigungen konnten nicht geladen werden.",
         "setup_policy_label": "Die genauen Berechtigungen zum Einfügen anzeigen",
         "library_all": "Alle",

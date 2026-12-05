@@ -656,6 +656,52 @@ describe('SetupCard', () => {
     expect(screen.getByTestId('drive-confirm-btn')).toBeTruthy()
   })
 
+  /** Preview, then confirm a create that the backend fails with `body`. */
+  async function confirmFailingWith(body: Record<string, unknown>) {
+    const { AwsControlError } = await import('../src/api')
+    vi.mocked(awsControlApi.driveBootstrapPreview).mockResolvedValue({
+      preview: true, account: ACCOUNT.account, region: 'us-west-2', resource: 'kirocrew-drive-abc123',
+    })
+    vi.mocked(awsControlApi.driveBootstrapConfirm).mockRejectedValue(
+      new AwsControlError('aws_call_failed', 502, undefined, body),
+    )
+    renderWithProviders(<SetupCard account={ACCOUNT.account} region="us-west-2" />)
+    fireEvent.click(await screen.findByTestId('drive-preview-btn'))
+    fireEvent.click(await screen.findByTestId('drive-confirm-btn'))
+    return screen.findByTestId('drive-confirm-error')
+  }
+
+  it('a create that stopped after making its bucket names that bucket, never "nothing was changed"', async () => {
+    // The backend sends the bucket it left behind as the 502's own `bucket`
+    // field. That bucket is empty and is not a drive, so the reader is told
+    // which one to delete in the S3 console.
+    const bucket = 'kirocrew-drive-0123456789ab'
+    const notice = await confirmFailingWith({
+      code: 'aws_call_failed',
+      error: `bucket ${bucket} was created, but the gateway refused to harden it (not_just_created).`,
+      bucket,
+    })
+
+    expect(notice).toHaveTextContent(
+      i18nT('apps.awsControl.console.setup_confirm_error_bucket_left', { bucket }),
+    )
+    expect(notice).toHaveTextContent(bucket)
+    expect(notice).not.toHaveTextContent(i18nT('apps.awsControl.console.setup_confirm_error'))
+    expect(within(notice).getByRole('button', { name: /ask the agent/i })).toBeTruthy()
+    expect(screen.getByTestId('drive-confirm-btn')).toBeTruthy()
+  })
+
+  it('a create that made no bucket still says nothing was changed', async () => {
+    // No `bucket` field: the create stopped before any bucket existed.
+    const notice = await confirmFailingWith({
+      code: 'aws_call_failed',
+      error: 's3:CreateBucket failed: AccessDenied',
+    })
+
+    expect(notice).toHaveTextContent(i18nT('apps.awsControl.console.setup_confirm_error'))
+    expect(notice).not.toHaveTextContent('kirocrew-drive-')
+  })
+
   it('a failed permissions read is said inside the drawer', async () => {
     vi.mocked(awsControlApi.iamPolicy).mockRejectedValue(new Error('boom'))
 

@@ -147,6 +147,22 @@ def find_drive(profile: str, region: str, *, account: str) -> Optional[str]:
 # --- creation ---------------------------------------------------------------
 
 
+class BucketLeftBehind(AWSError):
+    """Create drive stopped after its bucket was made; ``bucket`` names that bucket.
+
+    The bucket never got the drive tags, so discovery never returns it and nothing is
+    ever written to it: it is empty and is not a drive. The route sends the name beside
+    the error, so the page can name the bucket to delete instead of saying that nothing
+    was changed.
+    """
+
+    def __init__(
+        self, message: str, *, bucket: str, missing_statement: Optional[str] = None
+    ) -> None:
+        super().__init__(message, missing_statement=missing_statement)
+        self.bucket = bucket
+
+
 def _assert_owned_by(bucket: str, profile: str, account: str) -> None:
     """Refuse to continue unless ``bucket`` really is owned by ``account``.
 
@@ -213,10 +229,13 @@ def create_drive(
     this profile and region. Then the bucket is created through it, and after
     the owner check and the TLS-only policy the gateway runs the whole lockdown
     on it: versioning, the public access block, ownership controls, encryption
-    and, last, the discovery tags. A refused hardening, or a step that fails
-    (nothing after it runs), raises ``AWSError`` naming the bucket, which is
-    never tagged and so never discovered as a drive. Without ``aws`` the same
-    steps run through the host functions.
+    and, last, the discovery tags. Without ``aws`` the same steps run through
+    the host functions.
+
+    Once the bucket exists, every way the rest can stop (the owner check, a
+    refused hardening, a step that fails, a CLI that does not finish) raises
+    :class:`BucketLeftBehind` naming it. That bucket is never tagged, so it is
+    never discovered as a drive.
 
     Recovery-safe: if a prior attempt created the bucket but died before
     tagging, discovery misses it — acceptable at this stage because the opaque
@@ -233,8 +252,32 @@ def create_drive(
     else:
         create = ["s3api", "create-bucket", "--bucket", bucket, "--region", region, *location]
         _checked(create, profile, action="s3:CreateBucket")
+    # The bucket exists from here on, so whatever stops the rest, the error names it:
+    # the owner reads "delete this bucket", never "nothing was changed". Any exception,
+    # not only `AWSError`: a CLI that times out or cannot start leaves the same bucket.
+    try:
+        _make_drive(bucket, profile, region, account, aws)
+    except BucketLeftBehind:
+        raise
+    except Exception as exc:
+        raise BucketLeftBehind(
+            f"bucket {bucket} was created, but setting it up stopped: {exc}. It has no "
+            f"drive tags, so it is not a drive and holds nothing: fix the cause, run "
+            f"Create drive again for a new one, and remove this bucket.",
+            bucket=bucket,
+            missing_statement=getattr(exc, "missing_statement", None),
+        ) from exc
+    return bucket
+
+
+def _make_drive(bucket: str, profile: str, region: str, account: str, aws: Any) -> None:
+    """Turn the bucket :func:`create_drive` just made into the drive, tags last."""
     # BEFORE anything makes this bucket usable or findable: confirm whose it is.
-    _assert_owned_by(bucket, profile, account)
+    try:
+        _assert_owned_by(bucket, profile, account)
+    except AWSError as exc:
+        # Its message already names the bucket and says it is not a drive.
+        raise BucketLeftBehind(str(exc), bucket=bucket) from exc
     # Versioning BEFORE the discovery tags (the drive's delta from
     # deploy-web): tags are what make the bucket discoverable, so everything
     # a discovered drive promises must already hold by the time they land.
@@ -278,26 +321,27 @@ def create_drive(
             aws.harden_bucket(bucket)
         except getattr(aws, "Refused", ()) as exc:
             reason = str(getattr(exc, "reason", "") or "refused")
-            raise AWSError(
+            raise BucketLeftBehind(
                 f"bucket {bucket} was created, but the gateway refused to harden it "
                 f"({reason}). It has no drive tags, so it is not a drive and holds "
-                f"nothing: run Create drive again for a new one, and remove this bucket."
+                f"nothing: run Create drive again for a new one, and remove this bucket.",
+                bucket=bucket,
             ) from exc
         except AWSError as exc:
-            raise AWSError(
+            raise BucketLeftBehind(
                 f"bucket {bucket} was created, but hardening it stopped: {exc}. It has "
                 f"no drive tags, so it is not a drive and holds nothing: fix the cause, "
                 f"run Create drive again for a new one, and remove this bucket.",
+                bucket=bucket,
                 missing_statement=getattr(exc, "missing_statement", None),
             ) from exc
-        return bucket
+        return
     _harden_bucket(
         bucket,
         profile,
         f"TagSet=[{{Key={engine.TAG_MANAGED},Value=true}},"
         f"{{Key={TAG_DRIVE},Value={DRIVE_ID}}}]",
     )
-    return bucket
 
 
 def _partition(region: str) -> str:

@@ -61,6 +61,7 @@
         "setup_creating": "创建中…",
         "setup_error": "无法准备该硬盘。请稍后重试。",
         "setup_confirm_error": "无法创建该硬盘。没有任何更改——请检查下方的权限后重试。",
+        "setup_confirm_error_bucket_left": "未能完成云端硬盘的创建。存储桶“{{bucket}}”已经创建，但其安全设置没有完成，因此它不是云端硬盘，里面也没有任何内容。请先解决原因（通常是缺少权限，见下方），再重新创建云端硬盘，然后在 S3 控制台中删除这个空存储桶。",
         "setup_policy_error": "无法加载需要粘贴的权限。",
         "setup_policy_label": "显示需要粘贴的确切权限",
         "library_all": "全部",
