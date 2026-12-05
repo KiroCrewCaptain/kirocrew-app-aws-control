@@ -23,6 +23,7 @@ from aws_control_app_helpers import (  # noqa: F401 -- fixtures are used by name
     ACCOUNT,
     _enabled_owner_env,
     _fresh_snapshot,
+    _GatewayRefused,
     _payload,
     _registered,
     _request,
@@ -118,14 +119,6 @@ def _snapshot_of(
         mock.patch.object(accounts_mod, "classify_profile", AsyncMock(return_value=kind)),
     ):
         return asyncio.run(accounts_mod.list_accounts(refresh=True))
-
-
-class _GatewayRefused(PermissionError):
-    """``ctx.aws_cli.Refused``: the gateway refused a call, and nothing of it ran."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
 
 
 # Aggregation

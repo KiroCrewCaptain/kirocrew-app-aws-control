@@ -208,6 +208,19 @@ export function ConnectionsSection({ account, askAgent }: { account: AwsAccount;
 
 /* ── Section 3: drive-missing setup card ─────────────────────────────────── */
 
+/**
+ * The bucket a failed Create drive left behind: the 502's own `bucket` field,
+ * which the backend sends only when the create stopped AFTER the bucket was
+ * made. That bucket is empty and is not a drive, and the owner has to delete it.
+ * Empty for every other failure, where no bucket was made and "nothing was
+ * changed" is still true.
+ */
+function bucketLeftBehind(err: unknown): string {
+  if (!(err instanceof AwsControlError)) return ''
+  const bucket = err.body.bucket
+  return typeof bucket === 'string' ? bucket : ''
+}
+
 export function SetupCard({ account, region, searchedRegion }: {
   account: string
   region: string
@@ -231,6 +244,7 @@ export function SetupCard({ account, region, searchedRegion }: {
 
   const preview = previewMut.data
   const busy = previewMut.isPending || confirmMut.isPending
+  const leftBucket = bucketLeftBehind(confirmMut.error)
 
   return (
     <Card className="mb-0" data-testid="drive-setup">
@@ -283,11 +297,19 @@ export function SetupCard({ account, region, searchedRegion }: {
       />
       {/* The CONFIRM can fail too — AccessDenied on CreateBucket is the common
           case — and it used to fail silently: the button just came back. The
-          permissions drawer below is the fix, so this line sits right above it. */}
+          permissions drawer below is the fix, so this line sits right above it.
+          A create that stopped after making its bucket says so and names the
+          bucket to delete; only a create that made nothing says nothing changed. */}
       <AwsErrorNotice
         askAgent
         error={confirmMut.error}
-        message={confirmMut.isError ? i18nT('apps.awsControl.console.setup_confirm_error') : null}
+        message={
+          !confirmMut.isError
+            ? null
+            : leftBucket
+              ? i18nT('apps.awsControl.console.setup_confirm_error_bucket_left', { bucket: leftBucket })
+              : i18nT('apps.awsControl.console.setup_confirm_error')
+        }
         className="mt-2"
         testId="drive-confirm-error"
       />

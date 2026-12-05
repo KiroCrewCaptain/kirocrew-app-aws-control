@@ -1,7 +1,8 @@
 """Shared helpers for the ``test_aws_control_app*`` tests.
 
 The route table builder, the mocked owner request and its payload reader, the guarded-surface
-patches, and the autouse account-snapshot reset that every part runs under.
+patches, the gateway's refusal type, and the autouse account-snapshot reset that every part
+runs under.
 """
 
 from __future__ import annotations
@@ -20,6 +21,14 @@ from backend import accounts as accounts_mod
 from backend import routes as routes_mod
 
 BASE = "/api/apps/aws-control"
+
+
+class _GatewayRefused(PermissionError):
+    """``ctx.aws_cli.Refused``: the gateway refused a call, and nothing of it ran."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def _registered() -> dict[tuple[str, str], object]:

@@ -84,6 +84,16 @@ describe('request error contract (AwsControlError)', () => {
     const err = await awsControlApi.accounts().catch((e) => e as AwsControlError)
     expect(err.message).toBe('http_502')
     expect(err.status).toBe(502)
+    expect(err.body).toEqual({})
+  })
+
+  it('carries the failed body\'s own fields, so Create drive can name the bucket it left', async () => {
+    const reply = { code: 'aws_call_failed', error: 'setup stopped', bucket: 'kirocrew-drive-0123456789ab' }
+    fetchSpy.mockResolvedValue(jsonResponse(reply, 502))
+    const err = await awsControlApi.driveBootstrapConfirm('111122223333').catch((e) => e as AwsControlError)
+    expect(err).toBeInstanceOf(AwsControlError)
+    expect(err.message).toBe('aws_call_failed')
+    expect(err.body).toEqual(reply)
   })
 
   it('rejects (does not swallow) a transport-level failure', async () => {

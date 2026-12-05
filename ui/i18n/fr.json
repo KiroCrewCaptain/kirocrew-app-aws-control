@@ -63,6 +63,7 @@
         "setup_creating": "Création…",
         "setup_error": "Impossible de préparer le disque. Réessayez dans un instant.",
         "setup_confirm_error": "Impossible de créer le disque. Rien n'a été modifié : vérifiez les autorisations ci-dessous et réessayez.",
+        "setup_confirm_error_bucket_left": "Impossible de terminer la création du disque. Le bucket de stockage « {{bucket}} » a été créé, mais sa configuration de sécurité n'a pas abouti : ce n'est donc pas un disque et il ne contient rien. Corrigez la cause (souvent une autorisation manquante, indiquée ci-dessous), recréez le disque, puis supprimez ce bucket vide dans la console S3.",
         "setup_policy_error": "Impossible de charger les autorisations à coller.",
         "setup_policy_label": "Afficher les autorisations exactes à coller",
         "library_all": "Tout",

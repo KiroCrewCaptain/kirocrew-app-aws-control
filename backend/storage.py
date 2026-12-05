@@ -1187,6 +1187,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         BUCKET_PREFIX,
         DRIVE_ID,
         TAG_DRIVE,
+        BucketLeftBehind,
         _assert_owned_by,
         _partition,
         create_drive,
