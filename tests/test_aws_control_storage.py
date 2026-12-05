@@ -346,7 +346,7 @@ class TestCreateDrive:
 
 
 class _GatewayAwsCli:
-    """``ctx.aws_cli`` as a level-48 gateway offers it, recording each call."""
+    """``ctx.aws_cli`` as a level-51 gateway offers it, recording each call."""
 
     class Refused(PermissionError):
         """``ctx.aws_cli.Refused``: nothing of the refused call ran."""

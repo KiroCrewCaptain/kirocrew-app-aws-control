@@ -21,7 +21,7 @@ the app takes from the gateway comes through this file, in two kinds.
    - ``ctx.audit.record`` (level 0), as :func:`sel` ``().log_api_access``. Rows read
      caller ``app:aws-control`` and operation ``aws-control.<verb>``;
    - ``ctx.data_dir``, as :func:`app_data_dir`;
-   - ``ctx.aws_cli`` with its ``harden_bucket`` (level 48), as :func:`bucket_hardening`:
+   - ``ctx.aws_cli`` with its ``harden_bucket`` (level 51), as :func:`bucket_hardening`:
      the gateway creates the drive bucket and locks it down itself. Without it the
      drive is created and hardened through the host functions below, as the built-in
      did.
@@ -152,7 +152,7 @@ def get_sdk(name: str = APP_NAME) -> Any:
 def bucket_hardening() -> Any:
     """``ctx.aws_cli`` when it hardens the bucket it just created, else ``None``.
 
-    ``harden_bucket`` (App Kit level 48) runs the drive's lockdown in the gateway, with
+    ``harden_bucket`` (App Kit level 51) runs the drive's lockdown in the gateway, with
     settings the gateway fixes, on the bucket the same ``ctx.aws_cli`` just created. A
     gateway below that level, or a context without ``ctx.aws_cli``, answers ``None``,
     and the drive is made through the host functions as before.
@@ -160,7 +160,7 @@ def bucket_hardening() -> Any:
     ctx = _ctx
     if getattr(ctx, "aws_cli", None) is None:
         return None
-    # Spelled off the context, so Kiro Crew's pin tool counts the level-48 read.
+    # Spelled off the context, so Kiro Crew's pin tool counts the level-51 read.
     return ctx.aws_cli if callable(getattr(ctx.aws_cli, "harden_bucket", None)) else None
 
 

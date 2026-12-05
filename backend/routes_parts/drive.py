@@ -167,7 +167,7 @@ async def _handle_drive_bootstrap(request: web.Request) -> web.Response:
         # it exists: its own CLI child resolves the profile independently, so
         # matching triples here cannot promise where the bucket lands.
         #
-        # On a gateway that hardens buckets itself (App Kit level 48), the bucket is
+        # On a gateway that hardens buckets itself (App Kit level 51), the bucket is
         # created through `ctx.aws_cli` under an S3 ticket the gateway issues now,
         # so the same SDK that saw the create runs the lockdown on that one bucket.
         aws = bucket_hardening()
