@@ -39,7 +39,7 @@ from .common import (
     _valid_section,
     logger,
 )
-from .._host import is_app_enabled
+from .._host import bucket_hardening, is_app_enabled
 from .._host import AWSError
 from .._host import redact_credentials, redact_exfiltration_urls  # noqa: F401
 
@@ -166,12 +166,42 @@ async def _handle_drive_bootstrap(request: web.Request) -> web.Response:
         # `create_drive` re-checks the bucket's owner against this account once
         # it exists: its own CLI child resolves the profile independently, so
         # matching triples here cannot promise where the bucket lands.
+        #
+        # On a gateway that hardens buckets itself (App Kit level 51), the bucket is
+        # created through `ctx.aws_cli` under an S3 ticket the gateway issues now,
+        # so the same SDK that saw the create runs the lockdown on that one bucket.
+        aws = bucket_hardening()
+        ticket = None
+        if aws is not None:
+            ticket = await aws.authorize(aws_consent.SERVICE_S3, profile=profile, region=region)
+            if ticket is None:
+                await _audit("drive_bootstrap", request.path, "denied", error="aws_consent_required")
+                return web.json_response(
+                    {
+                        "error": "this paid service is not confirmed for the account in use",
+                        "code": "aws_consent_required",
+                        "service": aws_consent.SERVICE_S3,
+                    },
+                    status=409,
+                )
+
         def _create_drive_if_still_enabled() -> str | None:
             if not is_app_enabled(APP_NAME):
                 return None
-            return storage_mod.create_drive(profile, region, account)
+            if aws is None:
+                return storage_mod.create_drive(profile, region, account)
+            return storage_mod.create_drive(profile, region, account, aws=aws, consent=ticket)
 
-        bucket = await asyncio.to_thread(_create_drive_if_still_enabled)
+        # Only the gateway's own refusal (`ctx.aws_cli.Refused`: nothing of that call
+        # ran) is answered here, with its reason as the code; `except ()` catches
+        # nothing, so the host-function path raises exactly as before.
+        refusal = getattr(aws, "Refused", ()) if aws is not None else ()
+        try:
+            bucket = await asyncio.to_thread(_create_drive_if_still_enabled)
+        except refusal as exc:
+            reason = str(getattr(exc, "reason", "") or "refused")
+            await _audit("drive_bootstrap", request.path, "denied", error=reason)
+            return _forbidden("the gateway refused to create the drive", reason)
         if bucket is None:
             await _audit("drive_bootstrap", request.path, "denied", error="app_disabled")
             return _forbidden("aws-control is disabled", "app_disabled")

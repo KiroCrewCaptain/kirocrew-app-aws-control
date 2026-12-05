@@ -20,7 +20,11 @@ the app takes from the gateway comes through this file, in two kinds.
      the backups run on. Without it no backup can start;
    - ``ctx.audit.record`` (level 0), as :func:`sel` ``().log_api_access``. Rows read
      caller ``app:aws-control`` and operation ``aws-control.<verb>``;
-   - ``ctx.data_dir``, as :func:`app_data_dir`.
+   - ``ctx.data_dir``, as :func:`app_data_dir`;
+   - ``ctx.aws_cli`` with its ``harden_bucket`` (level 51), as :func:`bucket_hardening`:
+     the gateway creates the drive bucket and locks it down itself. Without it the
+     drive is created and hardened through the host functions below, as the built-in
+     did.
 
 2. **Host functions with no App Kit seam yet** (:data:`HOST_IMPORTS`). The built-in
    imported them directly, and the app does nothing without them: the AWS CLI
@@ -143,6 +147,21 @@ def get_sdk(name: str = APP_NAME) -> Any:
     if name != APP_NAME:
         return None
     return getattr(_ctx, "job", None)
+
+
+def bucket_hardening() -> Any:
+    """``ctx.aws_cli`` when it hardens the bucket it just created, else ``None``.
+
+    ``harden_bucket`` (App Kit level 51) runs the drive's lockdown in the gateway, with
+    settings the gateway fixes, on the bucket the same ``ctx.aws_cli`` just created. A
+    gateway below that level, or a context without ``ctx.aws_cli``, answers ``None``,
+    and the drive is made through the host functions as before.
+    """
+    ctx = _ctx
+    if getattr(ctx, "aws_cli", None) is None:
+        return None
+    # Spelled off the context, so Kiro Crew's pin tool counts the level-51 read.
+    return ctx.aws_cli if callable(getattr(ctx.aws_cli, "harden_bucket", None)) else None
 
 
 def app_data_dir(name: str = APP_NAME) -> Path:

@@ -12,7 +12,7 @@ import logging
 import re
 import secrets
 import subprocess
-from typing import Optional
+from typing import Any, Optional
 
 from ._host import engine
 from ._host import AWSError, _checked, _harden_bucket
@@ -198,7 +198,9 @@ def _assert_owned_by(bucket: str, profile: str, account: str) -> None:
     )
 
 
-def create_drive(profile: str, region: str, account: str) -> str:
+def create_drive(
+    profile: str, region: str, account: str, *, aws: Any = None, consent: Any = None
+) -> str:
     """Create + harden the drive bucket, versioning ON. Returns the name.
 
     Caller holds the confirm gate; by the time this runs a human has approved
@@ -206,15 +208,31 @@ def create_drive(profile: str, region: str, account: str) -> str:
     re-checked against the bucket itself once it exists -- see
     :func:`_assert_owned_by`.
 
+    ``aws`` is the gateway's ``ctx.aws_cli`` when it hardens buckets itself
+    (``_host.bucket_hardening``), with ``consent`` the S3 ticket it issued for
+    this profile and region. Then the bucket is created through it, and after
+    the owner check and the TLS-only policy the gateway runs the whole lockdown
+    on it: versioning, the public access block, ownership controls, encryption
+    and, last, the discovery tags. A refused hardening, or a step that fails
+    (nothing after it runs), raises ``AWSError`` naming the bucket, which is
+    never tagged and so never discovered as a drive. Without ``aws`` the same
+    steps run through the host functions.
+
     Recovery-safe: if a prior attempt created the bucket but died before
     tagging, discovery misses it — acceptable at this stage because the opaque
     name never collides and hardening puts are idempotent.
     """
     bucket = new_bucket_name()
-    create = ["s3api", "create-bucket", "--bucket", bucket, "--region", region]
+    location = []
     if region != "us-east-1":
-        create += ["--create-bucket-configuration", f"LocationConstraint={region}"]
-    _checked(create, profile, action="s3:CreateBucket")
+        location = ["--create-bucket-configuration", f"LocationConstraint={region}"]
+    if aws is not None:
+        # The gateway appends the ticket's region itself and refuses a `--region`.
+        create = ["s3api", "create-bucket", "--bucket", bucket, *location]
+        aws.checked(create, profile, action="s3:CreateBucket", consent=consent)
+    else:
+        create = ["s3api", "create-bucket", "--bucket", bucket, "--region", region, *location]
+        _checked(create, profile, action="s3:CreateBucket")
     # BEFORE anything makes this bucket usable or findable: confirm whose it is.
     _assert_owned_by(bucket, profile, account)
     # Versioning BEFORE the discovery tags (the drive's delta from
@@ -222,19 +240,21 @@ def create_drive(profile: str, region: str, account: str) -> str:
     # a discovered drive promises must already hold by the time they land.
     # A crash or missing permission here leaves an untagged bucket that
     # discovery never returns — an orphan to clean up, never a
-    # half-configured drive that silently loses overwrite history.
-    _checked(
-        [
-            "s3api",
-            "put-bucket-versioning",
-            "--bucket",
-            bucket,
-            "--versioning-configuration",
-            "Status=Enabled",
-        ],
-        profile,
-        action="s3:PutBucketVersioning",
-    )
+    # half-configured drive that silently loses overwrite history. Through
+    # the gateway, its hardening turns versioning on as its first step.
+    if aws is None:
+        _checked(
+            [
+                "s3api",
+                "put-bucket-versioning",
+                "--bucket",
+                bucket,
+                "--versioning-configuration",
+                "Status=Enabled",
+            ],
+            profile,
+            action="s3:PutBucketVersioning",
+        )
     # Best effort, and here rather than in the shared `_harden_bucket`: deploy-web
     # writes its own bucket policy later with `put_oac_bucket_policy`, which would
     # replace this one. Not required, because the recommended drive IAM tier
@@ -249,6 +269,28 @@ def create_drive(profile: str, region: str, account: str) -> str:
             bucket,
             exc,
         )
+    if aws is not None:
+        # Versioning first, the tags last, every setting the gateway's own. A refusal
+        # (nothing of the hardening ran) or a failed step (the steps after it did not
+        # run) leaves a bucket without the discovery tags, so `find_drive` never
+        # returns it; the create fails naming it, so the owner can remove it.
+        try:
+            aws.harden_bucket(bucket)
+        except getattr(aws, "Refused", ()) as exc:
+            reason = str(getattr(exc, "reason", "") or "refused")
+            raise AWSError(
+                f"bucket {bucket} was created, but the gateway refused to harden it "
+                f"({reason}). It has no drive tags, so it is not a drive and holds "
+                f"nothing: run Create drive again for a new one, and remove this bucket."
+            ) from exc
+        except AWSError as exc:
+            raise AWSError(
+                f"bucket {bucket} was created, but hardening it stopped: {exc}. It has "
+                f"no drive tags, so it is not a drive and holds nothing: fix the cause, "
+                f"run Create drive again for a new one, and remove this bucket.",
+                missing_statement=getattr(exc, "missing_statement", None),
+            ) from exc
+        return bucket
     _harden_bucket(
         bucket,
         profile,
