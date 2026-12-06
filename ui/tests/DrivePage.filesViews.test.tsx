@@ -13,6 +13,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { DriveFilesGrid, DriveFilesSearchResults, DriveFilesTable } from '../src/DrivePageFilesViews'
 import type { DriveFilesPane } from '../src/useDrivePageFiles'
+import { imeGuardFor } from './stubs/app-sdk'
 
 /** How long a Radix menu may take to render its items after the trigger's key. */
 const MENU_OPEN_TIMEOUT_MS = 2000
@@ -52,6 +53,7 @@ function makePane(over: Record<string, unknown> = {}): DriveFilesPane {
     renameMut: mutation(),
     commitRename: vi.fn(),
     closeRename: vi.fn(),
+    ime: imeGuardFor(),
     setPreview: vi.fn(),
     confirmDelete: null,
     setConfirmDelete: vi.fn(),

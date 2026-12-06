@@ -1,4 +1,4 @@
-import { activeLocale, fmtCurrency, fmtDate, fmtNumber, fmtRelative, useLanguageGeneration, useNavigate } from "@kirocrew/app-sdk";
+import { activeLocale, fmtCurrency, fmtDate, fmtNumber, fmtRelative, useImeGuard, useLanguageGeneration, useNavigate } from "@kirocrew/app-sdk";
 import React, { Children, Fragment, cloneElement, createContext, createElement, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, AppWindow, Archive, Braces, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, Cloud, CloudOff, Code, Copy, Database, Download, FileText, FolderClosed, FolderInput, FolderOpen, FolderPlus, HardDrive, Image, KeyRound, LayoutDashboard, LayoutGrid, Library, Link2, List, MoreHorizontal, Pencil, Plus, Receipt, RefreshCw, Search, Shapes, Share2, ShieldCheck, Star, Trash2, TriangleAlert, Upload, Users, Wallet, X } from "lucide-react";
@@ -3929,6 +3929,7 @@ var DRIVE_VIEW = {
 */
 function useDrivePageFiles(account) {
 	const qc = useQueryClient();
+	const ime = useImeGuard();
 	const appKey = useAppQueryKey();
 	const [mode, setMode] = useViewMode("drive", "list");
 	const [view, setView] = useAppViewState(DRIVE_VIEW, { scope: account });
@@ -4529,7 +4530,8 @@ function useDrivePageFiles(account) {
 		inertDropProps,
 		dragProps,
 		download,
-		crumbs: path.split("/").filter(Boolean)
+		crumbs: path.split("/").filter(Boolean),
+		ime
 	};
 }
 // src/host/LibraryTable.tsx
@@ -4687,7 +4689,7 @@ function fromNestedControl(e) {
 var noSort = () => {};
 /** Search hits from the whole section, as a table: each hit carries Download, Rename, Share, Open containing folder and Delete. */
 function DriveFilesSearchResults({ pane }) {
-	const { setPath, setPreview, renaming, renameValue, setRenameValue, renameError, setQuery, debouncedQuery, setHighlightKey, confirmDelete, setConfirmDelete, rememberMenuOpener, skipRestoreIfDialog, openShare, handOff, deleteMut, openConfirmDelete, deleteFailedFor, renameMut, openRename, closeRename, commitRename, searchQ, download } = pane;
+	const { setPath, setPreview, renaming, renameValue, setRenameValue, renameError, setQuery, debouncedQuery, setHighlightKey, confirmDelete, setConfirmDelete, rememberMenuOpener, skipRestoreIfDialog, openShare, handOff, deleteMut, openConfirmDelete, deleteFailedFor, renameMut, openRename, closeRename, commitRename, searchQ, download, ime } = pane;
 	return /* @__PURE__ */ jsxs("div", {
 		"data-testid": "drive-search-results",
 		children: [
@@ -4843,10 +4845,10 @@ function DriveFilesSearchResults({ pane }) {
 												/* @__PURE__ */ jsx(Input, {
 													value: renameValue,
 													onChange: (e) => setRenameValue(e.target.value),
-													onKeyDown: (e) => {
-														if (e.key === "Enter") commitRename(hit.key);
-														if (e.key === "Escape") closeRename();
-													},
+													...ime.bindEnter({
+														onEnter: () => commitRename(hit.key),
+														onEscape: closeRename
+													}),
 													autoFocus: true,
 													"aria-label": i18nT("apps.awsControl.console.rename"),
 													className: "w-full min-w-0 sm:w-[260px]",
@@ -4923,7 +4925,7 @@ function DriveFilesSearchResults({ pane }) {
 }
 /** The open folder as a grid of tiles: folders first, then files. */
 function DriveFilesGrid({ pane }) {
-	const { setPath, setPreview, renaming, renameValue, setRenameValue, renameError, highlighted, highlightProps, confirmDelete, setConfirmDelete, confirmFolder, setConfirmFolder, rememberMenuOpener, skipRestoreIfDialog, openShare, openMove, handOff, folders, files, deleteMut, openConfirmDelete, deleteFailedFor, folderDeleteMut, dropTarget, moveBusy, movingKey, renameMut, openRename, closeRename, commitRename, dropProps, dragProps, download } = pane;
+	const { setPath, setPreview, renaming, renameValue, setRenameValue, renameError, highlighted, highlightProps, confirmDelete, setConfirmDelete, confirmFolder, setConfirmFolder, rememberMenuOpener, skipRestoreIfDialog, openShare, openMove, handOff, folders, files, deleteMut, openConfirmDelete, deleteFailedFor, folderDeleteMut, dropTarget, moveBusy, movingKey, renameMut, openRename, closeRename, commitRename, dropProps, dragProps, download, ime } = pane;
 	return /* @__PURE__ */ jsx("div", {
 		"data-testid": "drive-grid",
 		children: /* @__PURE__ */ jsxs("div", {
@@ -5086,10 +5088,10 @@ function DriveFilesGrid({ pane }) {
 							/* @__PURE__ */ jsx(Input, {
 								value: renameValue,
 								onChange: (e) => setRenameValue(e.target.value),
-								onKeyDown: (e) => {
-									if (e.key === "Enter") commitRename(f.key);
-									if (e.key === "Escape") closeRename();
-								},
+								...ime.bindEnter({
+									onEnter: () => commitRename(f.key),
+									onEscape: closeRename
+								}),
 								autoFocus: true,
 								"aria-label": i18nT("apps.awsControl.console.rename"),
 								className: "w-full min-w-0",
@@ -5124,7 +5126,7 @@ function DriveFilesGrid({ pane }) {
 }
 /** The open folder as a table on the shared library head: folders first, then files. */
 function DriveFilesTable({ pane }) {
-	const { setPath, setPreview, renaming, renameValue, setRenameValue, renameError, highlighted, highlightProps, confirmDelete, setConfirmDelete, confirmFolder, setConfirmFolder, rememberMenuOpener, skipRestoreIfDialog, openShare, openMove, handOff, attachScroller, edges, folders, files, deleteMut, openConfirmDelete, deleteFailedFor, folderDeleteMut, dropTarget, moveBusy, movingKey, renameMut, openRename, closeRename, commitRename, dropProps, dragProps, download } = pane;
+	const { setPath, setPreview, renaming, renameValue, setRenameValue, renameError, highlighted, highlightProps, confirmDelete, setConfirmDelete, confirmFolder, setConfirmFolder, rememberMenuOpener, skipRestoreIfDialog, openShare, openMove, handOff, attachScroller, edges, folders, files, deleteMut, openConfirmDelete, deleteFailedFor, folderDeleteMut, dropTarget, moveBusy, movingKey, renameMut, openRename, closeRename, commitRename, dropProps, dragProps, download, ime } = pane;
 	return /* @__PURE__ */ jsx("div", {
 		ref: attachScroller,
 		className: "overflow-x-auto",
@@ -5359,10 +5361,10 @@ function DriveFilesTable({ pane }) {
 								/* @__PURE__ */ jsx(Input, {
 									value: renameValue,
 									onChange: (e) => setRenameValue(e.target.value),
-									onKeyDown: (e) => {
-										if (e.key === "Enter") commitRename(f.key);
-										if (e.key === "Escape") closeRename();
-									},
+									...ime.bindEnter({
+										onEnter: () => commitRename(f.key),
+										onEscape: closeRename
+									}),
 									autoFocus: true,
 									"aria-label": i18nT("apps.awsControl.console.rename"),
 									className: "w-full min-w-0 sm:w-[260px]",
@@ -6163,7 +6165,7 @@ function ShareDialog({ account, section, fileKey, onClose }) {
 */
 function DriveSectionView({ account, bucket }) {
 	const pane = useDrivePageFiles(account);
-	const { mode, setMode, path, setPath, share, setShare, uploadError, downloadError, preview, setPreview, query, setQuery, newFolder, setNewFolder, creatingFolder, setCreatingFolder, folderError, folderToggleRef, folderNameRef, moveTarget, returnFocusToOpener, moveDialogOpenRef, closeMoveDialog, moveToNewFolder, closeFolderDisclosure, handOff, deletedHere, fileRef, listQ, folders, files, uploadMut, folderCreateMut, onCreateFolder, onPick, dropTarget, moveError, setMoveError, pageError, moveMut, moveBusy, searching, dropProps, inertDropProps, download, crumbs } = pane;
+	const { mode, setMode, path, setPath, share, setShare, uploadError, downloadError, preview, setPreview, query, setQuery, newFolder, setNewFolder, creatingFolder, setCreatingFolder, folderError, folderToggleRef, folderNameRef, moveTarget, returnFocusToOpener, moveDialogOpenRef, closeMoveDialog, moveToNewFolder, closeFolderDisclosure, handOff, deletedHere, fileRef, listQ, folders, files, uploadMut, folderCreateMut, onCreateFolder, onPick, dropTarget, moveError, setMoveError, pageError, moveMut, moveBusy, searching, dropProps, inertDropProps, download, crumbs, ime } = pane;
 	return /* @__PURE__ */ jsxs("section", {
 		"data-testid": "drive-section",
 		...searching ? inertDropProps : dropProps(path),
@@ -6205,13 +6207,13 @@ function DriveSectionView({ account, bucket }) {
 								ref: folderNameRef,
 								value: newFolder,
 								onChange: (e) => setNewFolder(e.target.value),
-								onKeyDown: (e) => {
-									if (e.key === "Enter") onCreateFolder();
-									if (e.key === "Escape") closeFolderDisclosure();
-								},
-								onBlur: () => {
-									if (!newFolder.trim()) closeFolderDisclosure();
-								},
+								...ime.bindEnter({
+									onEnter: onCreateFolder,
+									onEscape: closeFolderDisclosure,
+									onBlur: () => {
+										if (!newFolder.trim()) closeFolderDisclosure();
+									}
+								}),
 								autoFocus: true,
 								placeholder: i18nT("apps.awsControl.console.folder_name"),
 								"aria-label": i18nT("apps.awsControl.console.folder_new"),
@@ -6601,6 +6603,7 @@ function archiveAttribution(f, remote) {
 	}) : i18nT("apps.awsControl.console.backup_attribution_other_unnamed", { id });
 }
 function BackupSection({ account }) {
+	const ime = useImeGuard();
 	const qc = useQueryClient();
 	const appKey = useAppQueryKey();
 	const [showRemote, setShowRemote] = useState(false);
@@ -6837,14 +6840,14 @@ function BackupSection({ account }) {
 											"aria-label": i18nT("apps.awsControl.console.backup_install_name_label"),
 											value: labelDraft,
 											onChange: (e) => setLabelDraft(e.target.value),
-											onKeyDown: (e) => {
-												if (e.key === "Enter") submitLabel();
-												if (e.key === "Escape") {
+											...ime.bindEnter({
+												onEnter: submitLabel,
+												onEscape: () => {
 													labelSaveClaimed.current = false;
 													setEditingLabel(false);
 													labelMut.reset();
 												}
-											},
+											}),
 											autoFocus: true,
 											disabled: labelMut.isPending,
 											"data-testid": "backup-install-name",
