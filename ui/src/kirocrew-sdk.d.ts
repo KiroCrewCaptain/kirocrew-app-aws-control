@@ -7,10 +7,24 @@
  */
 
 declare module '@kirocrew/app-sdk' {
+  import type { DOMAttributes, FocusEvent } from 'react'
+
+  /** The host's IME-safe Enter handling; only the binding this app spreads. */
+  export interface ImeGuard {
+    /** Enter calls `onEnter` unless an IME composition owns the key. */
+    bindEnter<T extends HTMLElement = HTMLInputElement>(opts: {
+      onEnter?: () => void
+      onEscape?: () => void
+      onFocus?: (e: FocusEvent<T>) => void
+      onBlur?: (e: FocusEvent<T>) => void
+    }): Pick<DOMAttributes<T>, 'onKeyDown' | 'onCompositionStart' | 'onCompositionEnd' | 'onFocus' | 'onBlur'>
+  }
+
   export type NumberOptions = Omit<Intl.NumberFormatOptions, 'localeMatcher'>
   export type DateStyleOptions = Omit<Intl.DateTimeFormatOptions, 'localeMatcher'>
   export type RelativeStyle = 'long' | 'short' | 'narrow'
 
+  export function useImeGuard(): ImeGuard
   export function useLanguageGeneration(): number
   export function useNavigate(): (path: string) => void
   export function activeLocale(): string
