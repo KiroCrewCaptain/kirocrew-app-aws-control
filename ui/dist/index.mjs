@@ -4136,11 +4136,18 @@ function useDrivePageFiles(account) {
 		qc.invalidateQueries({ queryKey: appKey(["drive", account]) });
 		qc.invalidateQueries({ queryKey: appKey(["drive-search", account]) });
 	};
+	/** The strip is one slot and a multi-file drop can fail several files, so a
+	*  failure is appended to the ones already shown instead of replacing them.
+	*  The hand-off carries the latest wire error; a refused name has none. */
+	const addUploadError = (failure) => setUploadError((prev) => prev ? {
+		message: `${prev.message} ${failure.message}`,
+		error: failure.error ?? prev.error
+	} : failure);
 	const uploadMut = useMutation({
 		mutationFn: ({ file, key }) => awsControlApi.driveUpload(account, "drive", key, file),
 		onSuccess: invalidate,
 		onError: (e, vars) => {
-			setUploadError({
+			addUploadError({
 				message: i18nT("apps.awsControl.console.drive_upload_failed", { name: vars.key.split("/").pop() ?? vars.key }),
 				error: e
 			});
@@ -4223,7 +4230,7 @@ function useDrivePageFiles(account) {
 		setUploadError(null);
 		for (const file of Array.from(list)) {
 			if (!KEY_SEGMENT.test(file.name)) {
-				setUploadError({ message: i18nT("apps.awsControl.console.drive_bad_name_named", { name: file.name }) });
+				addUploadError({ message: i18nT("apps.awsControl.console.drive_bad_name_named", { name: file.name }) });
 				continue;
 			}
 			const prefix = folder || path;
