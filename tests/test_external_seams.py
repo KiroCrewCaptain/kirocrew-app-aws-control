@@ -77,11 +77,14 @@ class TestRouteRecords:
         assert response.status == 503
         assert _payload(response)["code"] == "host_unavailable"
 
-    def test_a_host_below_level_2_serves_only_refusals(self):
-        ctx = harness.make_ctx(sdk_level=1)
+    def test_the_harness_host_is_at_the_required_level(self):
+        assert harness.FakeCtx().sdk_level == _host.REQUIRED_SDK_LEVEL
+
+    def test_a_host_below_the_required_level_serves_only_refusals(self):
+        ctx = harness.make_ctx(sdk_level=_host.REQUIRED_SDK_LEVEL - 1)
         records = routes.register_routes(ctx)
         assert ctx.health.status == "degraded"
-        assert "seam level 2" in ctx.health.issues[0]
+        assert f"seam level {_host.REQUIRED_SDK_LEVEL}" in ctx.health.issues[0]
         response = asyncio.run(records[0].handler(_owner_request("GET", "/accounts"), ctx))
         assert response.status == 503
 

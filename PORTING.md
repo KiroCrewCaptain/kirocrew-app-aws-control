@@ -117,12 +117,15 @@ A fix released here bumps the patch version, so an installed copy shows the upda
 ### On a host that lacks what the app needs
 
 `register_routes` and `on_startup` compare the gateway with what the app needs: every
-name in the host table below, and App Kit seam level 2. If anything is missing, every
+name in the host table below, and App Kit seam level 61 (`_host.REQUIRED_SDK_LEVEL`,
+the backend SDK's error classes). If anything is missing, every
 route answers 503 `host_unavailable` naming it, `on_startup` registers no seam, no job
 runner and no nightly loop, and `ctx.health` says why. Nothing is served from a
-stand-in. `minKiroCrewVersion` keeps a fresh install off such a gateway; the case that
-remains is a Kiro Crew downgraded after adoption, where the built-in copy's own routes
-serve the same paths.
+stand-in. `minKiroCrewVersion` (0.13.0) does not keep a fresh install off a gateway
+below level 61 yet: it moves to the first Kiro Crew release that carries level 61 once
+one ships, and until then such an install serves only these refusals. The other case is
+a Kiro Crew downgraded after adoption, where the built-in copy's own routes serve the
+same paths.
 
 ## Private Kiro Crew imports: resolved by name in `backend/_host.py`
 
@@ -134,19 +137,19 @@ with a refusing stand-in when the gateway lacks it.
 
 | Module | Names | What it is | The seam it needs |
 |---|---|---|---|
-| `kiro_crew.deploy`, `kiro_crew.deploy.engine` | `engine`, `iam`, `profiles`; `AWSError`, `_checked`, `_harden_bucket` | The single AWS CLI chokepoint every S3 / STS / Cost Explorer call goes through, its error type and bucket hardening; the deploy profile registry the accounts pane lists and edits; the drive-tier IAM policy renderer | An AWS SDK seam (run an AWS CLI call under a named profile; read and edit the profile registry). The drive's hardening has one: `ctx.aws_cli.harden_bucket` (level 51), used when the gateway offers it |
+| `kiro_crew.apps.backend_sdk` (public) | `AWSError`, `ArtifactNotFoundError`, `ArtifactValidationError`, `JobError`, `UnknownJobKind`; `atomic_write`, `mkdirs_owner_only`; `file_lock`, `open_lock_file`, `first_linked_ancestor`, `is_link_or_junction`; `effective_sandbox_mode`, `publish_denied_reason` | The backend SDK's spelling of what the built-in imported from `deploy.engine`, `artifacts`, `apps.job_sdk`, `atomic_write`, `owner_only_files`, `platform_compat`, `sandbox` and `publish_governance`: the error classes the gateway's seams raise (the gateway's own objects), and call-time delegates to the same functions | None: this is the seam. The error classes are level 61 (kirodotdev/KiroCrew#48377), the rest level 22 or below |
+| `kiro_crew.deploy`, `kiro_crew.deploy.engine` | `engine`, `iam`, `profiles`; `_checked`, `_harden_bucket` | The single AWS CLI chokepoint every S3 / STS / Cost Explorer call goes through and bucket hardening; the deploy profile registry the accounts pane lists and edits; the drive-tier IAM policy renderer | An AWS SDK seam (run an AWS CLI call under a named profile; read and edit the profile registry). The drive's hardening has one: `ctx.aws_cli.harden_bucket` (level 51), used when the gateway offers it |
 | `kiro_crew.aws_consent` | module | The paid-service consent gate (`refuse_and_log`, `probe_identity`, `GATED_SERVICES`) every handler runs before reaching AWS | A consent seam for an app's own paid services |
 | `kiro_crew.dashboard.handlers._shared` | `_is_restricted_session` | The restricted-session refusal every write runs | A public restricted-session predicate on the context |
 | `kiro_crew.snapshot`, `kiro_crew.snapshot_redact` | `snapshot_main`, module | The snapshot engine the backup archives, and its redaction | A backup seam |
 | `kiro_crew.hooks` | module | `emit_internal_read_audit` for the sessions archive's read of kiro-cli's conversation store, and the no-follow, size-bounded safe reads | A sensitive-store read seam (see gap 2) |
 | `kiro_crew.identity_stores`, `kiro_crew.config.paths`, `kiro_crew.history` | `_store_write_time`, `state_db_candidates`; `data_home`, `kiro_sessions_dir`; `SESSIONS_DIR_NAME` | Where the sessions archive finds the transcripts and conversation stores | The backup seam |
-| `kiro_crew.sandbox` | `carveout_shadowed_by_foreign_mask`, `crew_home_visible_spellings`, `effective_sandbox_mode` | Whether a backed-up path is masked from agents, so a restore never writes where an agent can read | A sandbox-policy read seam |
-| `kiro_crew.security`, `kiro_crew.deploy.scan`, `kiro_crew.platform.context`, `kiro_crew.publish_governance` | `redact`, `redact_credentials`, `redact_exfiltration_urls`, `redact_with_findings`, `scan_exfiltration_urls`; `is_credential_finding`, `scan_content`; `redact_log_via_context`; `publish_denied_reason` | The redactors applied to previews, labels, logs and archive text; the credential scan a Library push must pass; the publish governance a share link must pass | `ctx.scrub` covers outbound text only and returns no findings; these need findings and the publish decision |
-| `kiro_crew.artifacts` | `get_default_store`, `_validate_slug`, `ArtifactNotFoundError`, `ArtifactValidationError` | The local artifact library the Library pane pushes from | An artifact-library read seam |
-| `kiro_crew.apps.job_sdk` | `JobError`, `UnknownJobKind` | The error types `ctx.job` raises | Export them with the SDK |
+| `kiro_crew.sandbox` | `carveout_shadowed_by_foreign_mask`, `crew_home_visible_spellings` | Whether a backed-up path is masked from agents, so a restore never writes where an agent can read | A sandbox-policy read seam |
+| `kiro_crew.security`, `kiro_crew.deploy.scan`, `kiro_crew.platform.context` | `redact`, `redact_credentials`, `redact_exfiltration_urls`, `redact_with_findings`, `scan_exfiltration_urls`; `is_credential_finding`, `scan_content`; `redact_log_via_context` | The redactors applied to previews, labels, logs and archive text; the credential scan a Library push must pass | `ctx.scrub` covers outbound text only and returns no findings; these need findings |
+| `kiro_crew.artifacts` | `get_default_store`, `_validate_slug` | The local artifact library the Library pane pushes from | An artifact-library read seam |
 | `kiro_crew.apps.seams` | module | The registry the three core seams are registered on | (public by documentation; private by module path) |
 | `kiro_crew.apps.manager` | `app_data_dir` | `ctx.data_dir` before a context is bound (an import-time read) | (none needed once every read is in a hook) |
-| `kiro_crew.atomic_write`, `kiro_crew.owner_only_files`, `kiro_crew.platform_compat`, `kiro_crew.loop_lock`, `kiro_crew._sqlite_compat`, `kiro_crew._facade_mirror`, `kiro_crew.dashboard.body_numbers` | `atomic_write`; `mkdirs_owner_only`; `file_lock`, `first_linked_ancestor`, `is_link_or_junction`, `open_lock_file`; `LoopBoundLock`; `sqlite3`; module; `body_int` | File, lock, link and body helpers with no policy | A public file/lock helper module in the SDK |
+| `kiro_crew.platform_compat`, `kiro_crew.loop_lock`, `kiro_crew._sqlite_compat`, `kiro_crew._facade_mirror`, `kiro_crew.dashboard.body_numbers` | module; `LoopBoundLock`; `sqlite3`; module; `body_int` | The staging cutter's pin and chmod helpers and the archive inputs' no-reparse reads (`platform_compat` as a module), and lock and body helpers with no policy | The staging cutter goes with `ctx.aws_cli.staging`; the rest the backend SDK names or the app restates |
 
 `crew/` is not in the table. Its runtime (`crew/runtime/container/`) is the container
 image's own program and imports Kiro Crew as a library on purpose, as it did in the
