@@ -12,8 +12,8 @@
   dropped (the host namespaces the operation itself).
 * ``on_startup`` registers the three core seams this app provides, and does
   nothing on a host that lacks what the app needs.
-* The consent routes hand the request to Kiro Crew's consent handlers for ``s3`` /
-  ``ce`` only.
+* The page's consent card calls Kiro Crew's own ``/api/aws/consent``, declared as an
+  exact entry; the app serves no consent route of its own.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from unittest import mock
 from unittest.mock import AsyncMock
 
 import harness
-import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
@@ -51,17 +50,18 @@ def _owner_request(method: str, path: str, *, body: bytes | None = None) -> web.
 class TestRouteRecords:
     def test_records_are_relative_and_called_with_request_and_ctx(self, bound_ctx):
         records = routes.register_routes(bound_ctx)
-        assert len(records) == 35
+        assert len(records) == 32
         for record in records:
             assert record.method in {"GET", "POST", "DELETE"}
             assert record.path.startswith("/") and not record.path.startswith("/api/")
             assert callable(record.handler)
         assert _host.context() is bound_ctx
 
-    def test_the_table_is_the_builtins_plus_the_consent_card(self, bound_ctx):
+    def test_the_table_is_the_builtins(self, bound_ctx):
         paths = [(r.method, r.path) for r in routes.register_routes(bound_ctx)]
         assert paths[0] == ("GET", "/accounts")
-        assert paths[-3:] == [("GET", "/consent"), ("POST", "/consent"), ("DELETE", "/consent")]
+        assert paths[-1] == ("POST", "/install/label")
+        assert not [p for p in paths if p[1].startswith("/consent")]
         assert len(set(paths)) == len(paths)
 
     def test_registering_creates_no_files(self, bound_ctx, _isolated_home):
@@ -224,64 +224,21 @@ class TestStartup:
         assert not (seams.APP_ROOT / "crew" / "packaging").exists()
 
 
-class TestConsentRoutes:
-    @pytest.fixture
-    def handlers(self, bound_ctx):
-        bound_ctx.lifecycle = SimpleNamespace(is_enabled=lambda: True)
-        return harness.registered(bound_ctx)
+class TestConsentCard:
+    """The page confirms paid services on Kiro Crew's own owner-only consent route."""
 
-    @pytest.mark.parametrize("service", ["s3", "ce"])
-    def test_the_apps_services_go_to_the_hosts_handlers(self, handlers, service):
-        ok = web.json_response({"ok": True})
-        base = "kiro_crew.dashboard.handlers.aws_consent"
-        with (
-            mock.patch(f"{base}.api_aws_consent_get", AsyncMock(return_value=ok)) as get,
-            mock.patch(f"{base}.api_aws_consent_post", AsyncMock(return_value=ok)) as post,
-            mock.patch(f"{base}.api_aws_consent_delete", AsyncMock(return_value=ok)) as delete,
-        ):
-            req = _owner_request("GET", f"/consent?service={service}")
-            assert asyncio.run(handlers[("GET", "/consent")](req)).status == 200
-            get.assert_awaited_once_with(req)
-            body = json.dumps({"service": service, "expectedAccount": "1"}).encode()
-            req = _owner_request("POST", "/consent", body=body)
-            assert asyncio.run(handlers[("POST", "/consent")](req)).status == 200
-            post.assert_awaited_once_with(req)
-            req = _owner_request("DELETE", f"/consent?service={service}")
-            assert asyncio.run(handlers[("DELETE", "/consent")](req)).status == 200
-            delete.assert_awaited_once_with(req)
+    def _api(self) -> list[str]:
+        manifest = json.loads((Path(__file__).resolve().parents[1] / "app.json").read_text("utf-8"))
+        return manifest["permissions"]["api"]
 
-    @pytest.mark.parametrize("service", ["polly", "transcribe", "bedrock-kb", "", "S3"])
-    def test_any_other_service_is_refused_before_the_host(self, handlers, service):
-        base = "kiro_crew.dashboard.handlers.aws_consent"
-        with (
-            mock.patch(f"{base}.api_aws_consent_get", AsyncMock()) as get,
-            mock.patch(f"{base}.api_aws_consent_post", AsyncMock()) as post,
-            mock.patch(f"{base}.api_aws_consent_delete", AsyncMock()) as delete,
-        ):
-            for method in ("GET", "DELETE"):
-                resp = asyncio.run(
-                    handlers[(method, "/consent")](
-                        _owner_request(method, f"/consent?service={service}")
-                    )
-                )
-                assert resp.status == 400 and _payload(resp)["code"] == "unknown_service"
-            body = json.dumps({"service": service}).encode()
-            resp = asyncio.run(
-                handlers[("POST", "/consent")](_owner_request("POST", "/consent", body=body))
-            )
-            assert resp.status == 400
-            resp = asyncio.run(
-                handlers[("POST", "/consent")](_owner_request("POST", "/consent", body=b"not json"))
-            )
-            assert resp.status == 400
-        assert get.await_count == post.await_count == delete.await_count == 0
+    def test_the_manifest_declares_the_hosts_consent_route_by_its_exact_entry(self):
+        api = self._api()
+        assert "=/api/aws/consent" in api
+        # A bare entry would also admit every child path, and a wider one other routes.
+        assert not [e for e in api if e.lstrip("=").rstrip("/*") in ("/api/aws", "/api")]
+        assert "/api/aws/consent" not in api and "/api/aws/consent/*" not in api
 
-    def test_a_non_owner_never_reaches_the_host(self, handlers):
-        req = _owner_request("GET", "/consent?service=s3")
-        req["user"] = "someone-else"
-        with mock.patch(
-            "kiro_crew.dashboard.handlers.aws_consent.api_aws_consent_get", AsyncMock()
-        ) as get:
-            resp = asyncio.run(handlers[("GET", "/consent")](req))
-        assert resp.status == 403
-        assert get.await_count == 0
+    def test_no_app_route_serves_consent(self, bound_ctx):
+        records = routes.register_routes(bound_ctx)
+        assert not [r for r in records if "consent" in r.path]
+        assert not hasattr(_host, "api_aws_consent_get")

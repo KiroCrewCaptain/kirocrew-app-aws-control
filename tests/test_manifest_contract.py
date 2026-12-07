@@ -138,6 +138,18 @@ def _named(clause: str) -> set[str]:
     return {part.split(" as ")[0].strip() for part in match.group(1).split(",") if part.strip()}
 
 
+def _admits(entry: str, path: str) -> bool:
+    """Whether a ``permissions.api`` *entry* admits *path*, as the host matches it.
+
+    ``=`` marks an exact entry; a trailing ``/*`` admits the base and its children; a
+    bare entry admits itself and its children at a slash boundary.
+    """
+    if entry.startswith("="):
+        return path == entry[1:]
+    base = entry[:-2] if entry.endswith("/*") else entry
+    return path == base or path.startswith(base + "/")
+
+
 def _tree() -> list[Path]:
     files: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(APP_ROOT):
@@ -171,12 +183,18 @@ class TestTheBundle(unittest.TestCase):
         self.assertNotRegex(_text(), r"/(?:home|Users|workplace)/|[A-Za-z]:\\\\")
 
     def test_the_page_calls_only_its_own_api(self) -> None:
-        """Every API path in the bundle is under the manifest's ``permissions.api``."""
+        """Every API path in the bundle is one the manifest's ``permissions.api`` admits.
+
+        The app's own routes are under ``/api/apps/aws-control``; the one host route,
+        the consent card's ``/api/aws/consent``, is admitted by its exact entry alone.
+        """
         paths = set(re.findall(r"[\"'`](/api/[A-Za-z0-9_./-]*)", _text()))
         self.assertTrue(paths, "no API path found; the scan is broken")
+        declared = _manifest()["permissions"]["api"]
         for path in paths:
             with self.subTest(path=path):
-                self.assertTrue(path.startswith("/api/apps/aws-control"), path)
+                self.assertTrue(any(_admits(entry, path) for entry in declared), path)
+        self.assertIn("/api/aws/consent", paths)
 
 
 class TestTheManifest(unittest.TestCase):

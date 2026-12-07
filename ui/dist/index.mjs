@@ -903,7 +903,8 @@ function DropdownMenuSeparator({ className = "" }) {
 	});
 }
 // src/host/coreApi.ts
-var CONSENT = "/api/apps/aws-control/consent";
+var CONSENT = "/api/aws/consent";
+var APP_SERVICES = /* @__PURE__ */ new Set(["s3", "ce"]);
 async function json(res) {
 	const text = await res.text();
 	let body = {};
@@ -930,9 +931,18 @@ function send(method, url, body) {
 		body: body === void 0 ? void 0 : JSON.stringify(body)
 	});
 }
+function refused() {
+	const err = /* @__PURE__ */ new Error("aws-control confirms only the s3 and ce services");
+	err.status = 400;
+	err.body = {
+		error: err.message,
+		code: "unknown_service"
+	};
+	return Promise.reject(err);
+}
 var api = {
-	awsConsent: (service, target) => send("GET", `${CONSENT}?service=${encodeURIComponent(service)}` + (target && typeof target.profile === "string" && typeof target.region === "string" ? `&profile=${encodeURIComponent(target.profile)}&region=${encodeURIComponent(target.region)}` : "")).then((res) => json(res)),
-	grantAwsConsent: (service, shown, target) => send("POST", CONSENT, {
+	awsConsent: (service, target) => APP_SERVICES.has(service) ? send("GET", `${CONSENT}?service=${encodeURIComponent(service)}` + (target && typeof target.profile === "string" && typeof target.region === "string" ? `&profile=${encodeURIComponent(target.profile)}&region=${encodeURIComponent(target.region)}` : "")).then((res) => json(res)) : refused(),
+	grantAwsConsent: (service, shown, target) => APP_SERVICES.has(service) ? send("POST", CONSENT, {
 		service,
 		expectedProfile: shown.profile,
 		expectedRegion: shown.region,
@@ -941,8 +951,8 @@ var api = {
 			targetProfile: target.profile,
 			targetRegion: target.region
 		} : {}
-	}).then((res) => json(res)),
-	revokeAwsConsent: (service) => send("DELETE", `${CONSENT}?service=${encodeURIComponent(service)}`).then((res) => json(res))
+	}).then((res) => json(res)) : refused(),
+	revokeAwsConsent: (service) => APP_SERVICES.has(service) ? send("DELETE", `${CONSENT}?service=${encodeURIComponent(service)}`).then((res) => json(res)) : refused()
 };
 // src/host/format.ts
 /**

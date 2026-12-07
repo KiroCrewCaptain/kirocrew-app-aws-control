@@ -52,11 +52,6 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew.atomic_write": ("atomic_write",),
     "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
     "kiro_crew.dashboard.body_numbers": ("body_int",),
-    "kiro_crew.dashboard.handlers.aws_consent": (
-        "api_aws_consent_delete",
-        "api_aws_consent_get",
-        "api_aws_consent_post",
-    ),
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
     "kiro_crew.deploy": ("engine", "iam", "profiles"),
     "kiro_crew.deploy.engine": ("AWSError", "_checked", "_harden_bucket"),

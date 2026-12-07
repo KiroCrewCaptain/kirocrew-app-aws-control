@@ -72,12 +72,6 @@ P0_ROUTES: tuple[tuple[str, str], ...] = (
     # backs up to, so a name per account would mint the confusion the install id
     # exists to remove.
     ("POST", "/install/label"),
-    # The page's paid-service consent card, handed to Kiro Crew's own consent
-    # handlers (tests/test_consent_routes.py). The built-in page called the host's
-    # /api/aws/consent directly, which an installed page may not.
-    ("GET", "/consent"),
-    ("POST", "/consent"),
-    ("DELETE", "/consent"),
 )
 
 #: Every POST and DELETE is a mutation and must also refuse restricted sessions.
