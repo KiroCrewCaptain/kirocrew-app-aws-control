@@ -932,7 +932,7 @@ function send(method, url, body) {
 	});
 }
 function refused() {
-	const err = new Error("aws-control confirms only the s3 and ce services");
+	const err = /* @__PURE__ */ new Error("aws-control confirms only the s3 and ce services");
 	err.status = 400;
 	err.body = {
 		error: err.message,
