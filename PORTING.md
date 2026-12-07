@@ -109,7 +109,7 @@ A fix released here bumps the patch version, so an installed copy shows the upda
 | App Store copy keys in the dashboard catalogs | `l10n` block in `app.json`, one entry per shipped non-English locale | The listing copy travels with the app; it is the `apps.awsControl.manifest` subtree of `ui/i18n/<locale>.json`, kept equal by a test. |
 | `"license": "MIT"` | `"license": "Apache-2.0"` | The code is Kiro Crew's, which is Apache-2.0, and so is this repository (`LICENSE`). Adoption does not compare the field. |
 | No `minKiroCrewVersion` | `"minKiroCrewVersion": "0.13.0"` | The first Kiro Crew with App Kit level 2 (`ctx.lifecycle`). |
-| (none) | `GET` / `POST` / `DELETE /api/apps/aws-control/consent` | The page's paid-service consent card called Kiro Crew's `/api/aws/consent` directly. An installed page may call only the paths its manifest declares, and the built-in declared `/api/apps/aws-control/*` alone, which an adopted copy may not exceed. These three routes hand the request unchanged to Kiro Crew's own consent handlers (the owner check, the account echo, the drift check and the keystone write stay the host's), and only for the app's two services, `s3` and `ce`; any other service is refused with `unknown_service` before the host is reached (`backend/routes_parts/consent.py`, `tests/test_external_seams.py`). |
+| The page's paid-service consent card calling Kiro Crew's `/api/aws/consent` as dashboard code | The same three calls on `/api/aws/consent`, declared in `permissions.api` by its exact entry `=/api/aws/consent` | An installed page may call only the paths its manifest declares. The exact entry admits that one route and no child or neighbour, and Kiro Crew's wheel copy declares the same entry, so adoption is no widening. The route answers the dashboard owner alone and refuses every app token, so the app's backend gains no reach from it; the owner check, the account echo, the drift check and the keystone write are the host's (`tests/test_external_seams.py`, `tests/test_manifest_contract.py`). |
 
 ### On a host that lacks what the app needs
 
@@ -133,7 +133,6 @@ with a refusing stand-in when the gateway lacks it.
 |---|---|---|---|
 | `kiro_crew.deploy`, `kiro_crew.deploy.engine` | `engine`, `iam`, `profiles`; `AWSError`, `_checked`, `_harden_bucket` | The single AWS CLI chokepoint every S3 / STS / Cost Explorer call goes through, its error type and bucket hardening; the deploy profile registry the accounts pane lists and edits; the drive-tier IAM policy renderer | An AWS SDK seam (run an AWS CLI call under a named profile; read and edit the profile registry). The drive's hardening has one: `ctx.aws_cli.harden_bucket` (level 51), used when the gateway offers it |
 | `kiro_crew.aws_consent` | module | The paid-service consent gate (`refuse_and_log`, `probe_identity`, `GATED_SERVICES`) every handler runs before reaching AWS | A consent seam for an app's own paid services |
-| `kiro_crew.dashboard.handlers.aws_consent` | `api_aws_consent_get`, `_post`, `_delete` | The consent card's three handlers, behind the new `/consent` routes | The same consent seam, or the card on the SDK |
 | `kiro_crew.dashboard.handlers._shared` | `_is_restricted_session` | The restricted-session refusal every write runs | A public restricted-session predicate on the context |
 | `kiro_crew.snapshot`, `kiro_crew.snapshot_redact` | `snapshot_main`, module | The snapshot engine the backup archives, and its redaction | A backup seam |
 | `kiro_crew.hooks` | module | `emit_internal_read_audit` for the sessions archive's read of kiro-cli's conversation store, and the no-follow, size-bounded safe reads | A sensitive-store read seam (see gap 2) |
@@ -174,7 +173,7 @@ the page imported is replaced under `ui/src/host/`:
 | `components/ui` (`Btn`, `Badge`, `Card`, `CardTitle`, `StatCard`, `Skeleton`, `ContentSkeleton`, `EmptyState`, `Input`, `SearchInput`, `Toggle`), `Clickable`, `SegmentedControl`, `ErrorNotice` | The same components from `@kirocrew/app-sdk/ui` |
 | `IconButton`, `FilteredEmpty`, `PanelSectionHeader`, `Checkbox` (`components/ui`) | Restated in `host/ui.tsx` with the same markup; `IconButton` shows its label as a native tooltip instead of the dashboard's instant tip |
 | `components/ui/dropdown-menu` (Radix) | `host/dropdown.tsx`: the same five parts and props, a `role="menu"` list that opens on a primary press or Enter / Space / ArrowDown, closes on Escape, an outside press or a choice, and returns focus unless `onCloseAutoFocus` prevents it. No portal and no edge flipping |
-| `AwsConsentGate` and `api/client` (`awsConsent`, `grantAwsConsent`, `revokeAwsConsent`) | `host/AwsConsentGate.tsx`, the same component, over `host/coreApi.ts`, which calls the app's own `/consent` routes |
+| `AwsConsentGate` and `api/client` (`awsConsent`, `grantAwsConsent`, `revokeAwsConsent`) | `host/AwsConsentGate.tsx`, the same component, over `host/coreApi.ts`, which calls Kiro Crew's `/api/aws/consent` |
 | `api/client` `artifact(slug)` and `library/ArtifactThumbs` (`WidgetThumb`, `ContentThumb`, `ImageThumb`, `WebAppThumb`) | Not available to an installed app: a Library card shows its kind's glyph and label instead of a live preview |
 | `library/LibraryTable` (`LibraryTableHead`, `PINNED_SURFACE`) | `host/LibraryTable.tsx`, the non-sorting head the drive's tables use |
 | `ContentRenderer` / `FileRenderers` (`detectFileType`) | `host/ContentRenderer.tsx` / `host/FileRenderers.ts`: markdown and code through the SDK's `MarkdownRenderer`, JSON pretty-printed, CSV/TSV as a table, everything else (HTML included) as source text |
@@ -189,11 +188,11 @@ the page imported is replaced under `ui/src/host/`:
 
 | Built-in test | Here | Change |
 |---|---|---|
-| `test/test_aws_control_*.py` (29 files) and their helpers | `tests/` | Imports moved to `backend.*`; the route-table builders read `register_routes(ctx)` records (`tests/harness.py`); patches of `is_owner_dashboard_request` patch `_owner_refusal`; the owner refusal asserts `owner_only`; the contract table gained the three `/consent` routes; the hook tests start with a level-2 context; the composition guards scan this repository's layout. |
+| `test/test_aws_control_*.py` (29 files) and their helpers | `tests/` | Imports moved to `backend.*`; the route-table builders read `register_routes(ctx)` records (`tests/harness.py`); patches of `is_owner_dashboard_request` patch `_owner_refusal`; the owner refusal asserts `owner_only`; the hook tests start with a level-2 context; the composition guards scan this repository's layout. |
 | `test/test_core_aws_control_decoupling.py` | (stays in Kiro Crew) | It checks that core does not import the app. |
 | `src/.../aws_control/tests/test_aws_control_windows.py` | `tests/test_aws_control_windows.py` | Reads this repository's manifest; the discovery case serializes the parsed manifest instead of built-in discovery. |
 | `crew/runtime/container_tests/` | same path | The path fix above. The container suite runs in its own CI job with the image's dependencies and `CREW_CONTAINER_TESTS_REQUIRED=1`, as Kiro Crew's lane did. |
-| (none) | `tests/test_no_host_imports.py`, `tests/test_manifest_contract.py`, `tests/test_external_seams.py` | No `kiro_crew` import outside the shim and the table pinned; the manifest's parity with the built-in, the bundle's imports, hooks that resolve, no model id; the route records, the lifecycle and owner gates, `ctx.job`, `ctx.audit`, the seam registration, and the consent routes' narrowing. |
+| (none) | `tests/test_no_host_imports.py`, `tests/test_manifest_contract.py`, `tests/test_external_seams.py` | No `kiro_crew` import outside the shim and the table pinned; the manifest's parity with the built-in, the bundle's imports, hooks that resolve, no model id; the route records, the lifecycle and owner gates, `ctx.job`, `ctx.audit`, the seam registration, and the consent card's exact entry. |
 | `website/src/apps/aws-control/*.test.*` and the three `website/src/test/DrivePage.*` suites | `ui/tests/` | Run by vitest against stand-ins for the host SDK (`ui/tests/stubs/`). The preview suite asserts this page's renderer (fenced code to the host's markdown renderer, HTML shown as source, JSON pretty-printed) where the built-in's asserted the dashboard's viewers; the error-surface suite asserts the report the page hands the host's notice; the two `msw` suites use a local server. |
 | (none) | `ui/tests/hostAdapters.test.tsx` | Sub-routes on each mount, the consent calls' paths, the menu, the built-in's view-state key and query namespace, the catalogs' fallback. |
 
@@ -252,10 +251,10 @@ the UI suite 450. All run offline.
    says whether the owner or the nightly schedule caused it (the built-in wrote
    `caller="dashboard-owner"` / `"aws-control-nightly"`), and the operation reads
    `aws-control.<op>` instead of `aws_control.<op>`.
-7. **The consent card's routes.** `/api/apps/aws-control/consent` is new surface on
-   this app (narrower than the host endpoint it forwards to: owner only, `s3` / `ce`
-   only, the host's own handlers). A consent card on the App SDK, or a declared
-   permission for the host's consent endpoint that adoption accepts, would remove it.
+7. **The consent card's route.** The page calls Kiro Crew's own owner-only
+   `/api/aws/consent` through the exact entry `=/api/aws/consent`, which Kiro Crew's
+   wheel copy declares too, so an adoption pin may name a commit with this entry only
+   on a Kiro Crew whose wheel copy declares it.
 8. **Page pieces the SDK does not offer.** Library cards show a kind glyph instead of
    the gallery's live preview (the artifact API and the thumbnails are not open to an
    installed app); file previews have no JSON tree, JSONL stream, sandboxed HTML page,

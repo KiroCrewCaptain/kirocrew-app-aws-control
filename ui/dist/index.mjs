@@ -903,7 +903,7 @@ function DropdownMenuSeparator({ className = "" }) {
 	});
 }
 // src/host/coreApi.ts
-var CONSENT = "/api/apps/aws-control/consent";
+var CONSENT = "/api/aws/consent";
 async function json(res) {
 	const text = await res.text();
 	let body = {};

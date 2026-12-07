@@ -69,7 +69,7 @@
     {
       "name": "read what the drive would bill",
       "method": "GET",
-      "path": "/api/apps/aws-control/consent?service=s3",
+      "path": "/api/aws/consent?service=s3",
       "save": {
         "s3_profile": "profile",
         "s3_region": "region",
@@ -79,7 +79,7 @@
     {
       "name": "confirm the drive's storage charges",
       "method": "POST",
-      "path": "/api/apps/aws-control/consent",
+      "path": "/api/aws/consent",
       "body": {
         "service": "s3",
         "expectedProfile": "{{s3_profile}}",
@@ -90,7 +90,7 @@
     {
       "name": "read what the bill view would cost",
       "method": "GET",
-      "path": "/api/apps/aws-control/consent?service=ce",
+      "path": "/api/aws/consent?service=ce",
       "save": {
         "ce_profile": "profile",
         "ce_region": "region",
@@ -100,7 +100,7 @@
     {
       "name": "confirm the bill view",
       "method": "POST",
-      "path": "/api/apps/aws-control/consent",
+      "path": "/api/aws/consent",
       "body": {
         "service": "ce",
         "expectedProfile": "{{ce_profile}}",

@@ -44,10 +44,9 @@ MUTATIONS (also restricted-session refused + SEL-audited)
 ``POST /backup/{account}/restore``             download an archive to the staging dir
 ``POST /install/label``                        rename THIS install (display only, local)
 
-CONSENT (the page's paid-service card; handed to Kiro Crew's own handlers)
-``GET /consent``                               what s3 / ce would bill (?service)
-``POST /consent``                              confirm it (echoes what was shown)
-``DELETE /consent``                            withdraw it (?service)
+The page's paid-service consent card is not served here: the page calls Kiro Crew's
+owner-only ``/api/aws/consent`` itself, through the exact ``=/api/aws/consent`` entry
+the manifest declares, as the built-in's page called it.
 
 GUARDS, in order, and why each exists:
 
@@ -117,11 +116,6 @@ from .routes_parts.backups import (
     _handle_install_label,
 )
 from .routes_parts.common import Handler, _guarded, _mutating
-from .routes_parts.consent import (
-    _handle_consent_delete,
-    _handle_consent_get,
-    _handle_consent_post,
-)
 from .routes_parts.drive import (
     _handle_drive_bootstrap,
     _handle_drive_download,
@@ -243,9 +237,6 @@ def route_table() -> tuple[tuple[str, str, Handler], ...]:
             _guarded(_mutating("backup_restore")(_handle_backup_restore)),
         ),
         ("POST", "/install/label", _guarded(_mutating("install_label")(_handle_install_label))),
-        ("GET", "/consent", _guarded(_handle_consent_get)),
-        ("POST", "/consent", _guarded(_mutating("consent_grant")(_handle_consent_post))),
-        ("DELETE", "/consent", _guarded(_mutating("consent_revoke")(_handle_consent_delete))),
     )
 
 
@@ -309,7 +300,6 @@ _OWNERS = (
     f"{__package__}.routes_parts.drive_writes",
     f"{__package__}.routes_parts.library",
     f"{__package__}.routes_parts.backups",
-    f"{__package__}.routes_parts.consent",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)

@@ -53,8 +53,8 @@ describe('sub-routes on each mount', () => {
   })
 })
 
-describe('the consent card goes through the app\'s own API', () => {
-  it('reads, confirms and withdraws at /api/apps/aws-control/consent', async () => {
+describe('the consent card calls Kiro Crew\'s own consent route', () => {
+  it('reads, confirms and withdraws at /api/aws/consent', async () => {
     const calls: Array<[string, RequestInit | undefined]> = []
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       calls.push([url, init])
@@ -64,9 +64,9 @@ describe('the consent card goes through the app\'s own API', () => {
     await api.grantAwsConsent('s3', { profile: 'p', region: 'us-west-2', account: '111122223333' })
     await api.revokeAwsConsent('ce')
     expect(calls.map(([url, init]) => [init?.method, url])).toEqual([
-      ['GET', '/api/apps/aws-control/consent?service=s3'],
-      ['POST', '/api/apps/aws-control/consent'],
-      ['DELETE', '/api/apps/aws-control/consent?service=ce'],
+      ['GET', '/api/aws/consent?service=s3'],
+      ['POST', '/api/aws/consent'],
+      ['DELETE', '/api/aws/consent?service=ce'],
     ])
     expect(JSON.parse(String(calls[1][1]?.body))).toEqual({
       service: 's3', expectedProfile: 'p', expectedRegion: 'us-west-2', expectedAccount: '111122223333',
