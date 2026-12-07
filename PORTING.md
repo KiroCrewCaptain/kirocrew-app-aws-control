@@ -194,7 +194,7 @@ the page imported is replaced under `ui/src/host/`:
 | `crew/runtime/container_tests/` | same path | The path fix above. The container suite runs in its own CI job with the image's dependencies and `CREW_CONTAINER_TESTS_REQUIRED=1`, as Kiro Crew's lane did. |
 | (none) | `tests/test_no_host_imports.py`, `tests/test_manifest_contract.py`, `tests/test_external_seams.py` | No `kiro_crew` import outside the shim and the table pinned; the manifest's parity with the built-in, the bundle's imports, hooks that resolve, no model id; the route records, the lifecycle and owner gates, `ctx.job`, `ctx.audit`, the seam registration, and the consent card's exact entry. |
 | `website/src/apps/aws-control/*.test.*` and the three `website/src/test/DrivePage.*` suites | `ui/tests/` | Run by vitest against stand-ins for the host SDK (`ui/tests/stubs/`). The preview suite asserts this page's renderer (fenced code to the host's markdown renderer, HTML shown as source, JSON pretty-printed) where the built-in's asserted the dashboard's viewers; the error-surface suite asserts the report the page hands the host's notice; the two `msw` suites use a local server. |
-| (none) | `ui/tests/hostAdapters.test.tsx` | Sub-routes on each mount, the consent calls' paths, the menu, the built-in's view-state key and query namespace, the catalogs' fallback. |
+| (none) | `ui/tests/hostAdapters.test.tsx` | Sub-routes on each mount, the consent calls' paths and their two services, the menu, the built-in's view-state key and query namespace, the catalogs' fallback. |
 
 `python -m pytest` runs the backend suite; `crew/runtime/container_tests` adds 852 and
 the UI suite 450. All run offline.
@@ -254,7 +254,10 @@ the UI suite 450. All run offline.
 7. **The consent card's route.** The page calls Kiro Crew's own owner-only
    `/api/aws/consent` through the exact entry `=/api/aws/consent`, which Kiro Crew's
    wheel copy declares too, so an adoption pin may name a commit with this entry only
-   on a Kiro Crew whose wheel copy declares it.
+   on a Kiro Crew whose wheel copy declares it. The route serves every paid service
+   Kiro Crew gates, and an entry cannot name a query value, so the card itself asks
+   only for `s3` and `ce`, as the built-in page did, and sends nothing for any other
+   (`host/coreApi.ts`, `ui/tests/hostAdapters.test.tsx`).
 8. **Page pieces the SDK does not offer.** Library cards show a kind glyph instead of
    the gallery's live preview (the artifact API and the thumbnails are not open to an
    installed app); file previews have no JSON tree, JSONL stream, sandboxed HTML page,

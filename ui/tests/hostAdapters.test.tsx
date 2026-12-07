@@ -1,7 +1,7 @@
 /**
  * The pieces that replace dashboard internals the built-in page imported: where
- * the page's sub-routes live on each mount, the consent card's calls through the
- * app's own API, the menu, and the view-state key a built-in user already has.
+ * the page's sub-routes live on each mount, the consent card's calls on Kiro Crew's
+ * consent route, the menu, and the view-state key a built-in user already has.
  */
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -77,6 +77,19 @@ describe('the consent card calls Kiro Crew\'s own consent route', () => {
     vi.stubGlobal('fetch', vi.fn(async () =>
       new Response(JSON.stringify({ error: 'dashboard owner required', code: 'owner_only' }), { status: 403 })))
     await expect(api.awsConsent('s3')).rejects.toMatchObject({ message: 'dashboard owner required', status: 403 })
+  })
+
+  it('sends nothing for a paid service this app does not gate', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+    const refusal = { status: 400, body: { code: 'unknown_service' } }
+    await expect(api.awsConsent('polly')).rejects.toMatchObject(refusal)
+    await expect(
+      api.grantAwsConsent('transcribe', { profile: 'p', region: 'us-west-2', account: '111122223333' }),
+    ).rejects.toMatchObject(refusal)
+    await expect(api.revokeAwsConsent('bedrock-kb')).rejects.toMatchObject(refusal)
+    await expect(api.awsConsent('S3')).rejects.toMatchObject(refusal)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 
