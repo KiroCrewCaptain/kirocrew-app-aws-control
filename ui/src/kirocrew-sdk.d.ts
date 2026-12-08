@@ -2,7 +2,7 @@
  * Types for the two host modules this bundle imports. They are not on npm: the
  * dashboard's import map serves them at runtime (`/vendor/*.mjs`), so only the
  * names this app uses are declared. Every name here is on the App SDK of
- * `minKiroCrewVersion` (0.13.0) and later; `tests/test_manifest_contract.py`
+ * `minKiroCrewVersion` (0.15.0) and later; `tests/test_manifest_contract.py`
  * checks the built bundle names nothing else.
  */
 
