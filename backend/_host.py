@@ -2,7 +2,7 @@
 
 An installed app's Python runs inside the gateway process. No other module under
 ``backend/`` names a ``kiro_crew`` module (``tests/test_no_host_imports.py``); what
-the app takes from the gateway comes through this file, in two kinds.
+the app takes from the gateway comes through this file, from two public surfaces only.
 
 1. **App Kit seams**, read off the hook context with ``getattr`` (feature-detected).
    The context is bound once per enable (:func:`bind`, from ``on_startup`` and from
@@ -16,6 +16,10 @@ the app takes from the gateway comes through this file, in two kinds.
      off and every route refuses;
    - ``ctx.require_owner(request, operation)`` (level 1), as :func:`require_owner`:
      the host's owner gate. Without it every caller is refused, the owner included;
+   - ``ctx.is_restricted_session(request)`` (level 22), as
+     :func:`is_restricted_session`: the host's memory write gate, which every write
+     asks about the session the request names. Without it a request that names a
+     session is refused;
    - ``ctx.job`` (``permissions.jobs``), as :func:`get_sdk`: the durable-jobs runtime
      the backups run on. Without it no backup can start;
    - ``ctx.audit.record`` (level 0), as :func:`sel` ``().log_api_access``. Rows read
@@ -39,23 +43,25 @@ the app takes from the gateway comes through this file, in two kinds.
    - ``ctx.host_exports`` (level 41, ``hostData`` ``export.*``), as
      :func:`host_exports`: the redacted copies of the person's data the gateway makes
      itself and writes into this app's own ``exports`` folder. The snapshot backup
-     archives its ``snapshot()``, and the sessions archive its ``sessions()``.
+     archives its ``snapshot()``, and the sessions archive its ``sessions()``;
+   - ``ctx.seams`` (level 66), as :func:`core_seams`: where ``on_startup`` registers
+     the account policy core asks this app for (``backend/seams.py``), under this
+     context's own app id and for this load only. :func:`seam_holder` reads which app
+     holds a seam from the gateway's refusal.
 
-2. **Names read by module** (:data:`HOST_IMPORTS`). The ``kiro_crew.apps.backend_sdk``
-   row is the public backend SDK: the error classes the gateway's seams raise
-   (``AWSError``, the artifact library's not-found one, the durable-jobs two), the
-   atomic write, the lock and link helpers, the no-reparse open and the ownership
-   check the staged archive is pinned with, the publish governance answer, the
-   outbound scrub (``scrub_outbound``) and the two content checks a Library push must
-   pass. Each is the gateway's own object or a call-time delegate to it. The other
-   rows are the seam registry the account policy seam is registered on, and the
-   restricted-session predicate every write runs. They are resolved by name from the
-   running gateway, one at a time, each with a stand-in for a gateway that lacks it.
-   **Every stand-in refuses**: a missing function raises :class:`HostUnavailable`,
-   and a missing exception type is a subclass of it. :func:`missing` names what this
-   gateway did not provide; ``register_routes`` then serves only refusals and
-   ``on_startup`` starts nothing (``ctx.health`` names the gap). PORTING.md lists
-   each surface with the seam it needs.
+2. **The backend SDK**, ``kiro_crew.apps.backend_sdk`` (:data:`SDK`), the one host
+   module this file names, read by name (:data:`HOST_IMPORTS`): the error classes the
+   gateway's seams raise (``AWSError``, the artifact library's not-found one, the
+   durable-jobs two), the atomic write, the lock and link helpers, the no-reparse
+   open and the ownership check the staged archive is pinned with, the publish
+   governance answer, the outbound scrub (``scrub_outbound``) and the two content
+   checks a Library push must pass. Each is the gateway's own object or a call-time
+   delegate to it. A name is resolved from the running gateway when it is read, with
+   a stand-in for a gateway that lacks it. **Every stand-in refuses**: a missing
+   function raises :class:`HostUnavailable`, and a missing exception type is a
+   subclass of it. :func:`missing` names what this gateway did not provide;
+   ``register_routes`` then serves only refusals and ``on_startup`` starts nothing
+   (``ctx.health`` names the gap). PORTING.md lists each name with what it replaced.
 
 What the built-in took from the gateway that is plain data, or a helper with no policy
 of its own, is not read here at all: the consent ids, the profile and region patterns,
@@ -73,6 +79,7 @@ import contextlib
 import contextvars
 import importlib
 import logging
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,10 +93,12 @@ from .aws_values import PAID_SERVICES
 #: Must equal ``app.json`` ``name``.
 APP_NAME = "aws-control"
 
-#: The App Kit seam level this app is written against: ``ctx.lifecycle`` (level 2),
-#: ``ctx.host_exports`` (level 41), and the backend SDK's names in :data:`HOST_IMPORTS`,
-#: whose newest are the classes the AWS CLI and host-data seams raise (level 61).
-REQUIRED_SDK_LEVEL = 61
+#: The App Kit seam level this app is written against. Its newest seam is ``ctx.seams``
+#: (level 66), where the account policy is registered; below it are the backend SDK's
+#: error classes the AWS CLI and host-data seams raise (level 61),
+#: ``ctx.aws_cli.harden_bucket`` (51), ``ctx.host_exports`` (41),
+#: ``ctx.is_restricted_session`` (22) and ``ctx.lifecycle`` (2).
+REQUIRED_SDK_LEVEL = 66
 
 logger = logging.getLogger(f"kirocrew.app.{APP_NAME}")
 
@@ -184,6 +193,39 @@ async def require_owner(request: web.Request, operation: str) -> web.StreamRespo
     return await gate(request, operation)
 
 
+#: The header a request names its session in, as the gateway spells it.
+SESSION_KEY_HEADER = "X-Session-Key"
+
+
+async def is_restricted_session(request: web.Request) -> bool:
+    """Whether *request*'s session must not change anything (``ctx.is_restricted_session``).
+
+    Every write asks this first. A request that names no session (no ``X-Session-Key``,
+    or only whitespace in it; the app's own page sends none) is not asked about one and
+    is not restricted, which is also what the host's restricted-mode predicate answers
+    for it. A request that names one is judged by the host's memory write gate (App Kit
+    level 22), both halves in its order: a key no live or saved session owns, a saved
+    private mode, an incognito or guest session, an inherited non-persistent mode, a
+    restricted slot and a channel conversation marked private are restricted, each
+    decision leaving its own Security Event Log row. Fails closed: a context without
+    the seam, a check that raises, and any answer but ``False`` are restricted.
+    """
+    key = request.headers.get(SESSION_KEY_HEADER, "")
+    if not (isinstance(key, str) and key.strip()):
+        return False
+    check = getattr(_ctx, "is_restricted_session", None)
+    if not callable(check):
+        return True
+    try:
+        return (await check(request)) is not False
+    except Exception:  # noqa: BLE001 - an unjudged session is a restricted one
+        logger.warning(
+            "aws-control: the session check failed; treating the session as restricted",
+            exc_info=True,
+        )
+        return True
+
+
 def get_sdk(name: str = APP_NAME) -> Any:
     """The bound context's durable-jobs SDK (``ctx.job``), or ``None``.
 
@@ -242,6 +284,43 @@ def host_exports() -> Any:
     if seam is None:
         raise HostUnavailable("this Kiro Crew does not provide ctx.host_exports")
     return seam
+
+
+def core_seams() -> Any:
+    """``ctx.seams``: where this app fills a seam core declares (App Kit level 66), or ``None``.
+
+    ``register(seam, provider)`` makes *provider* core's answer to *seam* under this
+    context's own app id, until a disable, an update or an uninstall unloads this load.
+    It raises ``ValueError`` for a seam core does not declare, and ``PermissionError``
+    when another holder has the seam (another app, or this app's own built-in copy, which
+    keeps answering) or when this context's load was unloaded since it was built.
+    Nothing is registered then. A context without the seam answers ``None``.
+    """
+    seam = getattr(_ctx, "seams", None)
+    return seam if callable(getattr(seam, "register", None)) else None
+
+
+#: ``ctx.seams.register``'s refusal of a seam another holder has, as its whole message
+#: (``seams.register_from_context``): the gateway's ``PermissionError`` carries no field
+#: naming the holder, so :func:`seam_holder` reads it from this wording alone.
+_HELD_BY = re.compile(r"seam '(?P<seam>[^'\\]+)' is already provided by app '(?P<app>[^'\\]+)'")
+
+
+def seam_holder(refusal: BaseException, seam: str) -> str | None:
+    """The app that holds *seam*, when *refusal* is ``ctx.seams.register`` saying so.
+
+    ``None`` for any other refusal: one for another seam, the refusal of a context whose
+    load was unloaded, and wording this app does not know, which the caller reports as a
+    refusal it cannot place. A ``PermissionError`` with one string argument that is the
+    whole of the gateway's sentence is the only one read.
+    """
+    if not isinstance(refusal, PermissionError) or len(refusal.args) != 1:
+        return None
+    message = refusal.args[0]
+    match = _HELD_BY.fullmatch(message) if isinstance(message, str) else None
+    if match is None or match["seam"] != seam:
+        return None
+    return match["app"]
 
 
 def aws_cli() -> Any:
@@ -520,12 +599,15 @@ def sel() -> _Audit:
     return _AUDIT
 
 
-# ── names read by module: the public backend SDK, then host functions with no seam yet ──
-#
-# module -> the names this app uses from it. A name may be a function, a class, a
-# constant or a submodule, exactly as a ``from <module> import <name>`` reads it.
+# ── the backend SDK, read by name ──
+
+#: The public backend SDK package, the one host module this app names.
+SDK = "kiro_crew.apps.backend_sdk"
+
+#: module -> the names this app uses from it, each a function or a class, exactly as a
+#: ``from <module> import <name>`` reads it. The backend SDK is the only row.
 HOST_IMPORTS: dict[str, tuple[str, ...]] = {
-    "kiro_crew.apps.backend_sdk": (
+    SDK: (
         "AWSError",
         "ArtifactNotFoundError",
         "JobError",
@@ -541,16 +623,16 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "scrub_outbound",
         "stat_owned_by_current_user",
     ),
-    "kiro_crew.apps.seams": (),
-    "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
 }
+
+_SDK_NAMES = frozenset(HOST_IMPORTS[SDK])
 
 #: Names that are exception types: their stand-in must be catchable.
 _EXCEPTIONS = frozenset({"AWSError", "JobError", "UnknownJobKind", "ArtifactNotFoundError"})
 
 
-def _stand_in(module_name: str, name: str) -> Any:
-    qualified = f"{module_name}.{name}"
+def _stand_in(name: str) -> Any:
+    qualified = f"{SDK}.{name}"
     if name in _EXCEPTIONS:
         return type(name, (HostUnavailable,), {"_aws_control_stand_in": True})
 
@@ -562,73 +644,57 @@ def _stand_in(module_name: str, name: str) -> Any:
     return refused
 
 
-def _resolve_one(module: Any, module_name: str, name: str) -> Any:
+def _sdk_module() -> Any:
+    """The backend SDK package, or ``None`` on a gateway without it."""
+    try:
+        return importlib.import_module(SDK)
+    except Exception:  # noqa: BLE001 - any import failure means "not provided"
+        return None
+
+
+def _resolve(name: str) -> Any:
+    """The backend SDK's *name* as the package binds it now, or ``None`` without it."""
+    module = _sdk_module()
     if module is None:
         return None
-    value = getattr(module, name, None)
-    if value is None:
-        try:
-            value = importlib.import_module(f"{module_name}.{name}")
-        except ImportError:
-            return None
-    return value
+    try:
+        return getattr(module, name, None)
+    except Exception:  # noqa: BLE001 - a lazy binding that fails is a name not provided
+        return None
 
 
-#: exported name -> (module, attribute), built from :data:`HOST_IMPORTS`.
-_INDEX: dict[str, tuple[str, str]] = {
-    name: (module_name, name)
-    for module_name, names in HOST_IMPORTS.items()
-    for name in names
-}
 _STAND_INS_MADE: dict[str, Any] = {}
 
 
-def _module(module_name: str) -> Any:
-    try:
-        return importlib.import_module(module_name)
-    except ImportError:
-        return None
-
-
-def _lookup(exported: str) -> Any:
-    """The host's value for *exported*, read from its module NOW, or its stand-in.
+def _lookup(name: str) -> Any:
+    """The gateway's value for *name*, read from the backend SDK NOW, or its stand-in.
 
     Read per call rather than bound once, so each ``from ._host import X`` behaves as
     the built-in's ``from kiro_crew.<module> import X`` did at the same place: once at
     import for a module-level import, and on every call for one inside a function
     (where a test's patch of the host module is what the code must see).
     """
-    module_name, name = _INDEX[exported]
-    value = _resolve_one(_module(module_name), module_name, name)
+    value = _resolve(name)
     if value is None:
-        if exported not in _STAND_INS_MADE:
-            _STAND_INS_MADE[exported] = _stand_in(module_name, name)
-        value = _STAND_INS_MADE[exported]
+        if name not in _STAND_INS_MADE:
+            _STAND_INS_MADE[name] = _stand_in(name)
+        value = _STAND_INS_MADE[name]
     return value
 
 
 def __getattr__(attr: str) -> Any:
-    if attr in _INDEX:
+    if attr in _SDK_NAMES:
         return _lookup(attr)
     raise AttributeError(f"module {__name__!r} has no attribute {attr!r}")
 
 
-_MISSING: list[str] = []
-for _module_name, _names in HOST_IMPORTS.items():
-    _probe = _module(_module_name)
-    if _probe is None:
-        _MISSING.append(_module_name)
-        continue
-    for _name in _names:
-        if _resolve_one(_probe, _module_name, _name) is None:
-            _MISSING.append(f"{_module_name}.{_name}")
+_MISSING: list[str] = (
+    [SDK]
+    if _sdk_module() is None
+    else [f"{SDK}.{name}" for name in HOST_IMPORTS[SDK] if _resolve(name) is None]
+)
 
 
 def missing() -> list[str]:
-    """The host modules and names this gateway did not provide, in table order."""
+    """The backend SDK, or the names of it, this gateway did not provide, in table order."""
     return list(_MISSING)
-
-
-def seam_registry() -> Any:
-    """``kiro_crew.apps.seams``, or ``None`` on a gateway without the registry."""
-    return _module("kiro_crew.apps.seams")

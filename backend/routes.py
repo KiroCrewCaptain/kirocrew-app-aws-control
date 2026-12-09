@@ -62,7 +62,8 @@ GUARDS, in order, and why each exists:
    about to use, and the gateway refuses a paid call made without the ticket it
    issues. Fails closed; the page renders the consent card.
 4. **Restricted-session refusal + SEL audit** on every mutation, matching
-   the deploy handlers' discipline.
+   the deploy handlers' discipline. A request that names a session is judged by
+   the host's memory write gate (``ctx.is_restricted_session``).
 5. **Two-call confirm on billable resource creation** (bucket bootstrap):
    the first call returns a preview, only ``{"confirm": true}`` executes.
    There is no agent path to these endpoints at all (guard 2), so the

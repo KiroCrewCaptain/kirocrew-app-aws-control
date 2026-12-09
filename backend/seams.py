@@ -1,7 +1,7 @@
 """The aws-control app's provider for Kiro Crew's registration seams.
 
 Kiro Crew core asks one question only this app can answer, and never imports
-the app to ask it (``kiro_crew.apps.seams``):
+the app to ask it:
 
 * ``aws_account_policy``: which AWS profile an account-level paid service runs
   under, and what kind of sign-in a profile uses (``backend/accounts.py``).
@@ -12,32 +12,36 @@ the AWS CLI must read by name. No core caller asks either any more: the crew
 container runtime ships with Kiro Crew itself (``kiro_crew.crew_image``), and core
 cuts its own staging directory. So this app registers no provider for them.
 
-The built-in answered from a ``seams.py`` core imported on its first lookup. An
-installed app has no such hook, so :func:`register` is called from this app's
-``on_startup`` (the path ``kiro_crew.apps.seams`` documents for an installed
-app), through the gateway's registry resolved by name in ``_host``. The id is the
-manifest name, the same one the built-in registered under, so an adopted copy
-replaces the built-in's providers rather than colliding with them.
+The built-in answered from a ``seams.py`` core imported on its first lookup. This
+app registers its provider from ``on_startup`` through the hook context
+(:func:`register_providers`, ``ctx.seams``, App Kit level 66), under the context's
+own app id and for this load only: a disable, an update or an uninstall removes it,
+and core then answers as with no provider. While Kiro Crew still ships the built-in
+copy, that copy holds the seam under the same id and keeps answering, so the
+registration is refused there, which is expected.
 
 Every provider method looks its target up on the owning module at call time, so
 a test that patches that module's function patches what core reaches too. Each
-answer reads the CLI through the gateway's ``ctx.aws_cli``, which runs nothing for
-an app the owner switched off, so while this app is off a profile reads as
-declaring no region and as not signing in through SSO, and no key verifies, so the
-consent target is the registry default the fallback names. The built-in answered
-whether or not it was enabled.
+answer reads the CLI through the gateway's ``ctx.aws_cli``.
+
+This module stays light (no import beyond the standard library at load), because
+core may import it in any process: :func:`register` is the hook Kiro Crew's one-time
+seam load calls on an adopted tree whose built-in copy is gone.
 """
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 #: The manifest name, which is the id every seam records its provider under.
 APP_ID = "aws-control"
 
+logger = logging.getLogger(__name__)
+
 
 class _AwsAccountPolicy:
-    """``kiro_crew.apps.seams.AwsAccountPolicy``, from ``backend/accounts.py``."""
+    """The ``AwsAccountPolicy`` protocol core declares, from ``backend/accounts.py``."""
 
     async def resolve_consent_target(self) -> tuple[str, str] | None:
         from . import accounts
@@ -55,31 +59,77 @@ class _AwsAccountPolicy:
         return await accounts.classify_profile(profile) == accounts.KIND_SSO
 
 
-#: seam constant name on ``kiro_crew.apps.seams`` -> the provider this app gives it.
+#: seam name, as core declares it -> the provider this app gives it.
 PROVIDERS: dict[str, Any] = {
-    "SEAM_AWS_ACCOUNT_POLICY": _AwsAccountPolicy(),
+    "aws_account_policy": _AwsAccountPolicy(),
 }
 
+#: Whether a context without ``ctx.seams`` was already reported, so it is said once.
+_reported_no_seams = False
 
-def register(registry: Any) -> list[str]:
-    """Register every provider on *registry* (``kiro_crew.apps.seams``).
 
-    Returns the seams that could not be registered, each with its reason: a
-    registry without the seam's name, or one that refuses this app because another
-    app already holds the seam. Never raises, so one refused seam does not take the
-    app's routes and backups down with it.
+def register_providers() -> list[str]:
+    """Register every provider through the bound context's ``ctx.seams``.
+
+    Called from ``on_startup`` after the context is bound. Returns what ``on_startup``
+    reports in ``ctx.health``, one line per seam:
+
+    * another app holds the seam: core asks that app, so the paid-service consent
+      target falls back to its answer instead of this app's accounts;
+    * any other refusal, one this app cannot place (its load was unloaded since the
+      context was built, or wording the gateway has not used before), and a seam the
+      gateway does not declare.
+
+    The seam held by this app's own built-in copy is expected while Kiro Crew still
+    ships that copy, whose provider keeps answering: logged, not reported. A context
+    without ``ctx.seams`` registers nothing and is logged once. Never raises, so one
+    refused seam does not take the app's routes and backups down with it.
     """
+    from . import _host
+
+    global _reported_no_seams
+    registry = _host.core_seams()
+    if registry is None:
+        if not _reported_no_seams:
+            _reported_no_seams = True
+            logger.warning(
+                "aws-control: this Kiro Crew has no ctx.seams; the account policy is not "
+                "registered, so Kiro Crew's paid-service consent card does not ask this app"
+            )
+        return []
     problems: list[str] = []
-    register_fn = getattr(registry, "register", None)
-    if not callable(register_fn):
-        return [f"{name}: no seam registry on this Kiro Crew" for name in PROVIDERS]
-    for constant, provider in PROVIDERS.items():
-        seam = getattr(registry, constant, None)
-        if not isinstance(seam, str):
-            problems.append(f"{constant}: this Kiro Crew has no such seam")
-            continue
+    for seam, provider in PROVIDERS.items():
         try:
-            register_fn(seam, APP_ID, provider)
-        except ValueError as exc:
+            registry.register(seam, provider)
+        except PermissionError as exc:
+            holder = _host.seam_holder(exc, seam)
+            if holder == APP_ID:
+                logger.info(
+                    "aws-control: %s is held by this app's own built-in copy, "
+                    "whose provider keeps answering",
+                    seam,
+                )
+            elif holder is not None:
+                problems.append(
+                    f"{seam} is held by app {holder!r}, so the paid-service consent target "
+                    "falls back to that app's answer instead of this app's accounts"
+                )
+            else:
+                problems.append(f"{seam}: {exc}")
+        except Exception as exc:  # noqa: BLE001 - reported in ctx.health, never raised
             problems.append(f"{seam}: {exc}")
     return problems
+
+
+def register(_registry: Any) -> list[str]:
+    """The adopted-tree hook (``backend.seams:register``): registers nothing.
+
+    Kiro Crew's one-time seam load calls it with a registry that takes this app's own
+    id, and with no hook context, in every process once the built-in copy is gone. The
+    account policy cannot answer from there: every answer reads the AWS CLI or the key
+    registry through the context (``ctx.aws_cli``, ``ctx.aws_profiles``), so without
+    one each would fail or read empty, and a provider registered there would hold the
+    seam against :func:`register_providers`. So the account policy is registered only
+    through ``ctx.seams``, and this hook has nothing to report.
+    """
+    return []

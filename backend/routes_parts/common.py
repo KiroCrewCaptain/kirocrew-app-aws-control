@@ -533,10 +533,7 @@ def _mutating(operation: str) -> Callable[[Handler], Handler]:
     def _decorate(handler: Handler) -> Handler:
         @wraps(handler)
         async def _wrapped(request: web.Request) -> web.StreamResponse:
-            from .._host import _is_restricted_session
-
-            state = request.app.get("state")
-            if state is not None and _is_restricted_session(state, request):
+            if await _host.is_restricted_session(request):
                 await _audit(operation, request.path, "denied", error="restricted session")
                 return _forbidden(
                     "this session is restricted from AWS mutations",

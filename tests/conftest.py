@@ -11,8 +11,8 @@ The isolated host (data home, AWS config, git) is the repository's root
   follows ``KIROCREW_HOME``, and the host's key registry and artifact library
   seams, with this manifest's ``permissions.hostData`` approved. A test that
   models a gateway without one of them replaces it.
-* This app's seam providers are registered on the host's registry, as
-  ``on_startup`` registers them.
+* This app's seam providers answer core's callers, as the built-in copy's do in
+  the gateway.
 * The gateway's sessions export never reaches this machine's own kiro-cli session
   folder or conversation store: they read as absent unless a test points them at its
   own (``harness.session_trees``, ``harness.conversation_store``).
@@ -96,17 +96,23 @@ def _no_kiro_cli_stores_of_this_machine(tmp_path: Path):
 
 @pytest.fixture(scope="session", autouse=True)
 def _this_app_provides_the_core_seams():
-    """Register this app's seam providers, as ``on_startup`` does in the gateway.
+    """Make this app's seam providers the ones core's callers reach, for the session.
 
     The pinned Kiro Crew still ships the built-in, whose ``seams.py`` registers the
-    same seams under the same app id the first time any seam is looked up. That load
-    is forced first, so this registration replaces it rather than being replaced by
-    it, and core's callers of the account policy reach this repository's code, the
-    code under test.
+    same seams under the same app id the first time any seam is looked up, so the
+    app's own ``ctx.seams`` registration is refused there, by design, and the
+    built-in's provider keeps answering. That load is forced first, and this
+    repository's providers then take its place under the same id through Kiro Crew's
+    registry module, as the built-in's own ``seams.py`` registers, so core's callers
+    of the account policy reach the code under test. The test suite may name that
+    module; the backend never does (``tests/test_no_host_imports.py``).
     """
-    from backend import _host, seams
+    from kiro_crew.apps import seams as host_seams
 
-    registry = _host.seam_registry()
-    registry.provider(registry.SEAM_AWS_ACCOUNT_POLICY)
-    assert seams.register(registry) == []
+    from backend import seams
+
+    host_seams.provider(host_seams.SEAM_AWS_ACCOUNT_POLICY)
+    for seam, provider in seams.PROVIDERS.items():
+        host_seams.register(seam, seams.APP_ID, provider)
+    assert host_seams.aws_account_policy() is seams.PROVIDERS["aws_account_policy"]
     yield
