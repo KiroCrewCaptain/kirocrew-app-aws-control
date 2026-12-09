@@ -111,7 +111,7 @@ A fix released here bumps the patch version, so an installed copy shows the upda
 | `ui.pages` `[{"route": "/aws-control", "label": "AWS Control", "icon": "Cloud"}]`, page compiled into the dashboard | `ui.entry: "dist/index.mjs"` (a committed ESM bundle built from `ui/src/`), `ui.pages` `[{"route": "/apps/aws-control", "label": "AWS Control"}]`, no `icon` | An installed app ships its page as a bundle AppHost loads. The legacy `/aws-control` route and `Cloud` glyph of an ADOPTED record come from Kiro Crew's adoption pin (`legacyNav`), never from this manifest. |
 | App Store copy keys in the dashboard catalogs | `l10n` block in `app.json`, one entry per shipped non-English locale | The listing copy travels with the app; it is the `apps.awsControl.manifest` subtree of `ui/i18n/<locale>.json`, kept equal by a test. |
 | `"license": "MIT"` | `"license": "Apache-2.0"` | The code is Kiro Crew's, which is Apache-2.0, and so is this repository (`LICENSE`). Adoption does not compare the field. |
-| No `minKiroCrewVersion` | `"minKiroCrewVersion": "0.15.0"` | The first Kiro Crew release line that carries App Kit level 51, the highest seam this tree names: `ctx.aws_cli.harden_bucket` (level 51), beside the `permissions.awsCli` (level 33) and `permissions.hostData` (level 39, 41 for its `export.*` entries) this manifest declares. The 0.13.x line (level 9) and the 0.14.x line (level 20) predate them, so the store no longer offers this release there. Level 2 (`ctx.lifecycle`), the enabled switch every route checks first, came with 0.13.0. A 0.15.0 prerelease counts as 0.15.0, so `0.15.0-rc.1` to `rc.3` (levels 24, 35 and 41) pass this floor; Kiro Crew's adoption pin still holds them back with its own `minAppSdkLevel` 51. |
+| No `minKiroCrewVersion` | `"minKiroCrewVersion": "0.16.0"` | The first Kiro Crew release line that carries App Kit level 61, the highest level this tree needs: the backend SDK's `AWSError`, `ArtifactNotFoundError` and `ArtifactValidationError` (level 61, `_host.REQUIRED_SDK_LEVEL`), beside `ctx.aws_cli.harden_bucket` (level 51) and the `permissions.awsCli` (level 33) and `permissions.hostData` (level 39, 41 for its `export.*` entries) this manifest declares. The 0.15.x line stops at level 59, and the 0.13.x line (level 9) and the 0.14.x line (level 20) predate it, so the store does not offer this release there and a host on one of them keeps the release it has. Level 2 (`ctx.lifecycle`), the enabled switch every route checks first, came with 0.13.0. A 0.16.0 prerelease counts as 0.16.0; Kiro Crew's adoption pin holds back a host below level 61 with its own `minAppSdkLevel` 61. |
 | The page's paid-service consent card calling Kiro Crew's `/api/aws/consent` as dashboard code | The same three calls on `/api/aws/consent`, declared in `permissions.api` by its exact entry `=/api/aws/consent` | An installed page may call only the paths its manifest declares. The exact entry admits that one route and no child or neighbour, and Kiro Crew's wheel copy declares the same entry, so adoption is no widening. The route answers the dashboard owner alone and refuses every app token, so the app's backend gains no reach from it; the owner check, the account echo, the drift check and the keystone write are the host's (`tests/test_external_seams.py`, `tests/test_manifest_contract.py`). |
 
 ### On a host that lacks what the app needs
@@ -121,11 +121,9 @@ name in the host table below, and App Kit seam level 61 (`_host.REQUIRED_SDK_LEV
 the backend SDK's error classes). If anything is missing, every
 route answers 503 `host_unavailable` naming it, `on_startup` registers no seam, no job
 runner and no nightly loop, and `ctx.health` says why. Nothing is served from a
-stand-in. `minKiroCrewVersion` (0.13.0) does not keep a fresh install off a gateway
-below level 61 yet: it moves to the first Kiro Crew release that carries level 61 once
-one ships, and until then such an install serves only these refusals. The other case is
-a Kiro Crew downgraded after adoption, where the built-in copy's own routes serve the
-same paths.
+stand-in. `minKiroCrewVersion` (0.16.0, the first release line at level 61) keeps a
+fresh install off such a gateway; the case that remains is a Kiro Crew downgraded after
+adoption, where the built-in copy's own routes serve the same paths.
 
 ## Private Kiro Crew imports: resolved by name in `backend/_host.py`
 
@@ -194,7 +192,7 @@ the page imported is replaced under `ui/src/host/`:
 
 | Built-in test | Here | Change |
 |---|---|---|
-| `test/test_aws_control_*.py` (29 files) and their helpers | `tests/` | Imports moved to `backend.*`; the route-table builders read `register_routes(ctx)` records (`tests/harness.py`); patches of `is_owner_dashboard_request` patch `_owner_refusal`; the owner refusal asserts `owner_only`; the hook tests start with a level-2 context; the composition guards scan this repository's layout. |
+| `test/test_aws_control_*.py` (29 files) and their helpers | `tests/` | Imports moved to `backend.*`; the route-table builders read `register_routes(ctx)` records (`tests/harness.py`); patches of `is_owner_dashboard_request` patch `_owner_refusal`; the owner refusal asserts `owner_only`; the hook tests start with a context at `_host.REQUIRED_SDK_LEVEL`; the composition guards scan this repository's layout. |
 | `test/test_core_aws_control_decoupling.py` | (stays in Kiro Crew) | It checks that core does not import the app. |
 | `src/.../aws_control/tests/test_aws_control_windows.py` | `tests/test_aws_control_windows.py` | Reads this repository's manifest; the discovery case serializes the parsed manifest instead of built-in discovery. |
 | `crew/runtime/container_tests/` | same path | The path fix above. The container suite runs in its own CI job with the image's dependencies and `CREW_CONTAINER_TESTS_REQUIRED=1`, as Kiro Crew's lane did. |
@@ -338,13 +336,13 @@ later release, after gaps 2, 3 and 4 above are closed.
 
 1. Push the port here and let CI go green. Call the full 40-hex SHA `C`.
 2. In the Kiro Crew release PR that adds the pin, run
-   `python3 scripts/adoption_pin.py compute <this URL> C --min-sdk-level 51` and add the
+   `python3 scripts/adoption_pin.py compute <this URL> C --min-sdk-level 61` and add the
    row it prints (with `legacyNav` `{"route": "/aws-control", "icon": "Cloud"}`) to
    `src/kiro_crew/apps/adoption-pins.json` (`compute` writes `1` without the flag; this
-   copy reads `ctx.aws_cli.harden_bucket`, App Kit level 51, above `permissions.hostData`
-   with `export.*` entries at 41, `awsCli` at 33 and `ctx.lifecycle` at 2, and `verify`
-   refuses a pin below the level the tree uses, so a host below level 51 keeps the
-   built-in); then
+   copy reads the backend SDK's error classes, App Kit level 61, above
+   `ctx.aws_cli.harden_bucket` at 51, `permissions.hostData` with `export.*` entries at
+   41, `awsCli` at 33 and `ctx.lifecycle` at 2, and `verify` refuses a pin below the
+   level the tree uses, so a host below level 61 keeps the built-in); then
    `python3 scripts/adoption_pin.py verify`.
 3. The KiroCrewApps row for `aws-control` switches to `"type": "git"`, this URL,
    `"ref": "C"`, never a branch name.
