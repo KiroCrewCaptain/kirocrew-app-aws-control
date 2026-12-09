@@ -3,7 +3,7 @@
 * The gateway loads hook files into a synthetic package named after the app, so
   the backend never needs to be on ``sys.path`` there. A plain pytest run has no
   such loader, so the app root is put on the path and ``backend`` imports as a
-  package (and ``crew`` as one, for the crew bundle producer's suite).
+  package.
 * Kiro Crew (a pinned test dependency, ``tests/requirements.txt``) is the host the
   backend resolves through ``backend/_host.py``. Its data home and workspace are
   pinned to a throwaway directory BEFORE anything imports it, and again per test,

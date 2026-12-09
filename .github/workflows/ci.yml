@@ -1,6 +1,6 @@
 name: CI
 
-# The app's backend, crew and UI tests, the shared internal-content scan, and the
+# The app's backend and UI tests, the shared internal-content scan, and the
 # README standard. The tests run offline: the only network use is installing the
 # pinned test dependencies, every AWS CLI call is stubbed, and no test opens a
 # socket beyond loopback.
@@ -58,36 +58,6 @@ jobs:
       - name: Run tests
         # The backend suite (tests/), pytest.ini's testpaths.
         run: python -m pytest
-
-  # The crew container runtime's own suite. It needs the image's dependencies
-  # (crew/runtime/container/requirements.txt), which the app itself must never
-  # require, so it runs in its own job, on Linux, the image's platform.
-  crew-container:
-    name: Crew container suite
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: "3.12"
-
-      - name: Install pinned dependencies
-        # Kiro Crew first, then the image's pins over it, the order the image's
-        # own build installs them in.
-        run: |
-          python -m pip install -r tests/requirements.txt
-          python -m pip install -r crew/runtime/container/requirements.txt
-
-      - name: Run the crew container suite
-        # Every reason the suite would decline to collect is a hard error here,
-        # so a dependency rename reds this job instead of collecting nothing.
-        env:
-          CREW_CONTAINER_TESTS_REQUIRED: "1"
-        run: python -m pytest -q --timeout=180 crew/runtime/container_tests
 
   # The dashboard page is a committed ESM bundle (ui/dist/index.mjs): a Kiro Crew
   # install is a plain clone with no build step. This job proves the committed

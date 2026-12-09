@@ -388,9 +388,9 @@ async def on_startup(ctx: Any) -> None:
     if gaps:
         _mark_degraded(ctx, "backups and seams are off; this Kiro Crew lacks " + ", ".join(gaps))
         return
-    # The seams core asks this app for (crew runtime, account policy). The built-in
-    # registered them from its seams module on core's first lookup; an installed app
-    # registers them here.
+    # The seam core asks this app for (the account policy). The built-in registered
+    # it from its seams module on core's first lookup; an installed app registers it
+    # here.
     problems = seams_mod.register(_host.seam_registry())
     if problems:
         _mark_degraded(ctx, "a core seam was not registered: " + "; ".join(problems))

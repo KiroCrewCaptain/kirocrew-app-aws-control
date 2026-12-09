@@ -356,14 +356,11 @@ def _create_true_patches_of_forwarded_names(source: str, module: str | None = No
 def _patch_sources(*needles: str) -> Iterator[tuple[Path, str]]:
     """``(path, text)`` for every test module of the repository that names all *needles*.
 
-    ``test/`` and every directory under ``src/`` whose name ends in ``tests`` (``tests``,
-    ``container_tests``), read once as text and handed to the AST reader only when it
-    names every one of *needles*: ``create`` and ``backup`` for a ``create=True`` patch of
-    the facade, ``backup_parts`` for a write into a part.
+    Every module under ``tests/``, read once as text and handed to the AST reader only
+    when it names every one of *needles*: ``create`` and ``backup`` for a ``create=True``
+    patch of the facade, ``backup_parts`` for a write into a part.
     """
-    paths = [*(_REPO_ROOT / "tests").rglob("*.py")]
-    paths += [path for path in (_REPO_ROOT / "crew").rglob("*.py") if _in_a_test_directory(path)]
-    for path in paths:
+    for path in (_REPO_ROOT / "tests").rglob("*.py"):
         if _NOT_SCANNED.intersection(path.relative_to(_REPO_ROOT).parts):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")

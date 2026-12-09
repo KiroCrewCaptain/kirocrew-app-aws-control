@@ -1,18 +1,16 @@
-"""The aws-control app's providers for Kiro Crew's registration seams.
+"""The aws-control app's provider for Kiro Crew's registration seams.
 
-Kiro Crew core asks two questions only this app can answer, and never imports
-the app to ask them (``kiro_crew.apps.seams``):
+Kiro Crew core asks one question only this app can answer, and never imports
+the app to ask it (``kiro_crew.apps.seams``):
 
-* ``crew_runtime``: where the crew container runtime's Docker build context is
-  (``crew/runtime/``). The crew bundle that image copies in, and the digest the
-  image cache keys it on, are Kiro Crew's own (``kirocrew crew-bundle``), so this
-  app carries no bundle builder and provides no digest;
 * ``aws_account_policy``: which AWS profile an account-level paid service runs
   under, and what kind of sign-in a profile uses (``backend/accounts.py``).
 
-The built-in also answered ``transfer_staging``, a private directory for a file the
-AWS CLI must read by name. No core caller asks it any more (core cuts its own), so
-this app registers no provider for it.
+The built-in also answered ``crew_runtime``, where the crew container runtime's
+Docker build context is, and ``transfer_staging``, a private directory for a file
+the AWS CLI must read by name. No core caller asks either any more: the crew
+container runtime ships with Kiro Crew itself (``kiro_crew.crew_image``), and core
+cuts its own staging directory. So this app registers no provider for them.
 
 The built-in answered from a ``seams.py`` core imported on its first lookup. An
 installed app has no such hook, so :func:`register` is called from this app's
@@ -28,27 +26,10 @@ provider answers whether or not the app is enabled, as the built-in's did.
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 #: The manifest name, which is the id every seam records its provider under.
 APP_ID = "aws-control"
-
-#: The app's root directory (the parent of ``backend/``).
-APP_ROOT = Path(__file__).resolve().parents[1]
-
-#: The crew container runtime: the Docker build context the remote-crew images are
-#: built from (``Dockerfile``, ``Dockerfile.crew``, ``Dockerfile.microvm``,
-#: ``container/``, ``vendor/``).
-CREW_RUNTIME_DIR = APP_ROOT / "crew" / "runtime"
-
-
-class _CrewRuntime:
-    """``kiro_crew.apps.seams.CrewRuntime``, from ``crew/runtime/``."""
-
-    @property
-    def runtime_dir(self) -> Path:
-        return CREW_RUNTIME_DIR
 
 
 class _AwsAccountPolicy:
@@ -72,7 +53,6 @@ class _AwsAccountPolicy:
 
 #: seam constant name on ``kiro_crew.apps.seams`` -> the provider this app gives it.
 PROVIDERS: dict[str, Any] = {
-    "SEAM_CREW_RUNTIME": _CrewRuntime(),
     "SEAM_AWS_ACCOUNT_POLICY": _AwsAccountPolicy(),
 }
 
