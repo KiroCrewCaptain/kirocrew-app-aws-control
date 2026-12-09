@@ -55,7 +55,8 @@ class FakeCtx:
     """The hook context, as ``AppContext`` shapes it, for one test."""
 
     name: str = APP_NAME
-    sdk_level: int = 2
+    #: ``backend._host.REQUIRED_SDK_LEVEL``, the level the app needs (``test_external_seams``).
+    sdk_level: int = 61
     scrub: Any = None
     audit: Any = None
     job: Any = None

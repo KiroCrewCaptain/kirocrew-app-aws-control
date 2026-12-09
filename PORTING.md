@@ -42,6 +42,9 @@ change):
 | kirodotdev/KiroCrew#38823 (fixes #38486): a `backup.json` saved as UTF-8 with a byte-order mark reads as the document it is, so the toggles keep their values and the next mutation carries every account forward instead of replacing them; non-UTF-8 and UTF-16 files still abandon the mutation. The wheel copy parses with `kiro_crew.user_json.loads_user_json`; this backend imports no host module, so it strips the one leading mark itself | `backend/backup_parts/state.py`, `tests/test_aws_control_backup_run_state.py` |
 | kirodotdev/KiroCrew#21633 (open there; this change lands here first, as Kiro Crew's adopted-app check asks): the crew container also turns `signal` off. Kiro Crew's Signal channel carries no credential in its registry descriptor, so it starts on its config flag alone, and `build_backend_config` now writes `signal` with `enabled` false like every other transport. A Kiro Crew without that channel keeps the section as an unknown top-level one and logs it as unrecognized, which turns nothing on | `crew/runtime/container/supervisor/backend.py`, `crew/runtime/container_tests/test_backend_channels_off.py` |
 | kirodotdev/KiroCrew#26171 (merged as #37974): the crew bundle's sensitive-path list names `.gemini/antigravity-acp/acp_token.json` and `.gemini/antigravity-acp/acp_business_token.json`, so Google Antigravity's two token files never enter a bundle. #46734 moved the crew bundle's packaging into Kiro Crew (`kiro_crew.crew_packaging`), so the entries live in the host's own list and no local `sensitive.py` row lands here; what this app carries is the test alignment. The test dependency on Kiro Crew moves to `bb6e096df4`, the commit that merged it, whose shared validator carries the same entries. That host no longer treats the AWS documentation example key or an AWS key ID as a secret, so the redaction tests take kirodotdev/KiroCrew#31863 and the matching test changes of #37408 (tests only): their credentials come from `kiro_crew.testing.synthetic_credentials`, a module the new pin has | `tests/requirements.txt`, `tests/test_aws_control_app.py`, `tests/test_aws_control_app_hardening.py`, `tests/test_aws_control_backup_conversations.py`, `tests/test_aws_control_backup_ownership.py`, `tests/test_aws_control_backup_retry_backoff.py`, `tests/test_aws_control_library.py`, `tests/test_aws_control_routes.py`, `tests/test_aws_control_storage.py` |
+| kirodotdev/KiroCrew#47614: the container suite's collection-floor comment names the repository test that pins the margin's derivation by its real name, `test_the_margin_is_smaller_than_the_smallest_module` (comment only, no behaviour change) | `crew/runtime/container_tests/conftest.py` |
+| kirodotdev/KiroCrew#48154 (tests only): the two Library ledger timing tests advance a `ManualClock` installed on `backend.library` by 1.1 seconds instead of sleeping 1.1 seconds, so the stamp order they check no longer waits on the wall clock | `tests/test_aws_control_library.py` |
+| kirodotdev/KiroCrew#42435 (tests only): the retention setting's docstring check also accepts the "NO console renderer ships" sentence with its indentation stripped, as CPython 3.13 and later compile a docstring | `tests/test_aws_control_backup_retention_setting.py` |
 
 A fix released here bumps the patch version, so an installed copy shows the update.
 
@@ -111,18 +114,19 @@ A fix released here bumps the patch version, so an installed copy shows the upda
 | `ui.pages` `[{"route": "/aws-control", "label": "AWS Control", "icon": "Cloud"}]`, page compiled into the dashboard | `ui.entry: "dist/index.mjs"` (a committed ESM bundle built from `ui/src/`), `ui.pages` `[{"route": "/apps/aws-control", "label": "AWS Control"}]`, no `icon` | An installed app ships its page as a bundle AppHost loads. The legacy `/aws-control` route and `Cloud` glyph of an ADOPTED record come from Kiro Crew's adoption pin (`legacyNav`), never from this manifest. |
 | App Store copy keys in the dashboard catalogs | `l10n` block in `app.json`, one entry per shipped non-English locale | The listing copy travels with the app; it is the `apps.awsControl.manifest` subtree of `ui/i18n/<locale>.json`, kept equal by a test. |
 | `"license": "MIT"` | `"license": "Apache-2.0"` | The code is Kiro Crew's, which is Apache-2.0, and so is this repository (`LICENSE`). Adoption does not compare the field. |
-| No `minKiroCrewVersion` | `"minKiroCrewVersion": "0.15.0"` | The first Kiro Crew release line that carries App Kit level 51, the highest seam this tree names: `ctx.aws_cli.harden_bucket` (level 51), beside the `permissions.awsCli` (level 33) and `permissions.hostData` (level 39, 41 for its `export.*` entries) this manifest declares. The 0.13.x line (level 9) and the 0.14.x line (level 20) predate them, so the store no longer offers this release there. Level 2 (`ctx.lifecycle`), the enabled switch every route checks first, came with 0.13.0. A 0.15.0 prerelease counts as 0.15.0, so `0.15.0-rc.1` to `rc.3` (levels 24, 35 and 41) pass this floor; Kiro Crew's adoption pin still holds them back with its own `minAppSdkLevel` 51. |
+| No `minKiroCrewVersion` | `"minKiroCrewVersion": "0.16.0"` | The first Kiro Crew release line that carries App Kit level 61, the highest level this tree needs: the backend SDK's `AWSError`, `ArtifactNotFoundError` and `ArtifactValidationError` (level 61, `_host.REQUIRED_SDK_LEVEL`), beside `ctx.aws_cli.harden_bucket` (level 51) and the `permissions.awsCli` (level 33) and `permissions.hostData` (level 39, 41 for its `export.*` entries) this manifest declares. The 0.15.x line stops at level 59, and the 0.13.x line (level 9) and the 0.14.x line (level 20) predate it, so the store does not offer this release there and a host on one of them keeps the release it has. Level 2 (`ctx.lifecycle`), the enabled switch every route checks first, came with 0.13.0. A 0.16.0 prerelease counts as 0.16.0; Kiro Crew's adoption pin holds back a host below level 61 with its own `minAppSdkLevel` 61. |
 | The page's paid-service consent card calling Kiro Crew's `/api/aws/consent` as dashboard code | The same three calls on `/api/aws/consent`, declared in `permissions.api` by its exact entry `=/api/aws/consent` | An installed page may call only the paths its manifest declares. The exact entry admits that one route and no child or neighbour, and Kiro Crew's wheel copy declares the same entry, so adoption is no widening. The route answers the dashboard owner alone and refuses every app token, so the app's backend gains no reach from it; the owner check, the account echo, the drift check and the keystone write are the host's (`tests/test_external_seams.py`, `tests/test_manifest_contract.py`). |
 
 ### On a host that lacks what the app needs
 
 `register_routes` and `on_startup` compare the gateway with what the app needs: every
-name in the host table below, and App Kit seam level 2. If anything is missing, every
+name in the host table below, and App Kit seam level 61 (`_host.REQUIRED_SDK_LEVEL`,
+the backend SDK's error classes). If anything is missing, every
 route answers 503 `host_unavailable` naming it, `on_startup` registers no seam, no job
 runner and no nightly loop, and `ctx.health` says why. Nothing is served from a
-stand-in. `minKiroCrewVersion` keeps a fresh install off such a gateway; the case that
-remains is a Kiro Crew downgraded after adoption, where the built-in copy's own routes
-serve the same paths.
+stand-in. `minKiroCrewVersion` (0.16.0, the first release line at level 61) keeps a
+fresh install off such a gateway; the case that remains is a Kiro Crew downgraded after
+adoption, where the built-in copy's own routes serve the same paths.
 
 ## Private Kiro Crew imports: resolved by name in `backend/_host.py`
 
@@ -134,19 +138,19 @@ with a refusing stand-in when the gateway lacks it.
 
 | Module | Names | What it is | The seam it needs |
 |---|---|---|---|
-| `kiro_crew.deploy`, `kiro_crew.deploy.engine` | `engine`, `iam`, `profiles`; `AWSError`, `_checked`, `_harden_bucket` | The single AWS CLI chokepoint every S3 / STS / Cost Explorer call goes through, its error type and bucket hardening; the deploy profile registry the accounts pane lists and edits; the drive-tier IAM policy renderer | An AWS SDK seam (run an AWS CLI call under a named profile; read and edit the profile registry). The drive's hardening has one: `ctx.aws_cli.harden_bucket` (level 51), used when the gateway offers it |
+| `kiro_crew.apps.backend_sdk` (public) | `AWSError`, `ArtifactNotFoundError`, `ArtifactValidationError`, `JobError`, `UnknownJobKind`; `atomic_write`, `mkdirs_owner_only`; `file_lock`, `open_lock_file`, `first_linked_ancestor`, `is_link_or_junction`; `effective_sandbox_mode`, `publish_denied_reason` | The backend SDK's spelling of what the built-in imported from `deploy.engine`, `artifacts`, `apps.job_sdk`, `atomic_write`, `owner_only_files`, `platform_compat`, `sandbox` and `publish_governance`: the error classes the gateway's seams raise (the gateway's own objects), and call-time delegates to the same functions | None: this is the seam. The error classes are level 61 (kirodotdev/KiroCrew#48377), the rest level 22 or below |
+| `kiro_crew.deploy`, `kiro_crew.deploy.engine` | `engine`, `iam`, `profiles`; `_checked`, `_harden_bucket` | The single AWS CLI chokepoint every S3 / STS / Cost Explorer call goes through and bucket hardening; the deploy profile registry the accounts pane lists and edits; the drive-tier IAM policy renderer | An AWS SDK seam (run an AWS CLI call under a named profile; read and edit the profile registry). The drive's hardening has one: `ctx.aws_cli.harden_bucket` (level 51), used when the gateway offers it |
 | `kiro_crew.aws_consent` | module | The paid-service consent gate (`refuse_and_log`, `probe_identity`, `GATED_SERVICES`) every handler runs before reaching AWS | A consent seam for an app's own paid services |
 | `kiro_crew.dashboard.handlers._shared` | `_is_restricted_session` | The restricted-session refusal every write runs | A public restricted-session predicate on the context |
 | `kiro_crew.snapshot`, `kiro_crew.snapshot_redact` | `snapshot_main`, module | The snapshot engine the backup archives, and its redaction | A backup seam |
 | `kiro_crew.hooks` | module | `emit_internal_read_audit` for the sessions archive's read of kiro-cli's conversation store, and the no-follow, size-bounded safe reads | A sensitive-store read seam (see gap 2) |
 | `kiro_crew.identity_stores`, `kiro_crew.config.paths`, `kiro_crew.history` | `_store_write_time`, `state_db_candidates`; `data_home`, `kiro_sessions_dir`; `SESSIONS_DIR_NAME` | Where the sessions archive finds the transcripts and conversation stores | The backup seam |
-| `kiro_crew.sandbox` | `carveout_shadowed_by_foreign_mask`, `crew_home_visible_spellings`, `effective_sandbox_mode` | Whether a backed-up path is masked from agents, so a restore never writes where an agent can read | A sandbox-policy read seam |
-| `kiro_crew.security`, `kiro_crew.deploy.scan`, `kiro_crew.platform.context`, `kiro_crew.publish_governance` | `redact`, `redact_credentials`, `redact_exfiltration_urls`, `redact_with_findings`, `scan_exfiltration_urls`; `is_credential_finding`, `scan_content`; `redact_log_via_context`; `publish_denied_reason` | The redactors applied to previews, labels, logs and archive text; the credential scan a Library push must pass; the publish governance a share link must pass | `ctx.scrub` covers outbound text only and returns no findings; these need findings and the publish decision |
-| `kiro_crew.artifacts` | `get_default_store`, `_validate_slug`, `ArtifactNotFoundError`, `ArtifactValidationError` | The local artifact library the Library pane pushes from | An artifact-library read seam |
-| `kiro_crew.apps.job_sdk` | `JobError`, `UnknownJobKind` | The error types `ctx.job` raises | Export them with the SDK |
+| `kiro_crew.sandbox` | `carveout_shadowed_by_foreign_mask`, `crew_home_visible_spellings` | Whether a backed-up path is masked from agents, so a restore never writes where an agent can read | A sandbox-policy read seam |
+| `kiro_crew.security`, `kiro_crew.deploy.scan`, `kiro_crew.platform.context` | `redact`, `redact_credentials`, `redact_exfiltration_urls`, `redact_with_findings`, `scan_exfiltration_urls`; `is_credential_finding`, `scan_content`; `redact_log_via_context` | The redactors applied to previews, labels, logs and archive text; the credential scan a Library push must pass | `ctx.scrub` covers outbound text only and returns no findings; these need findings |
+| `kiro_crew.artifacts` | `get_default_store`, `_validate_slug` | The local artifact library the Library pane pushes from | An artifact-library read seam |
 | `kiro_crew.apps.seams` | module | The registry the three core seams are registered on | (public by documentation; private by module path) |
 | `kiro_crew.apps.manager` | `app_data_dir` | `ctx.data_dir` before a context is bound (an import-time read) | (none needed once every read is in a hook) |
-| `kiro_crew.atomic_write`, `kiro_crew.owner_only_files`, `kiro_crew.platform_compat`, `kiro_crew.loop_lock`, `kiro_crew._sqlite_compat`, `kiro_crew._facade_mirror`, `kiro_crew.dashboard.body_numbers` | `atomic_write`; `mkdirs_owner_only`; `file_lock`, `first_linked_ancestor`, `is_link_or_junction`, `open_lock_file`; `LoopBoundLock`; `sqlite3`; module; `body_int` | File, lock, link and body helpers with no policy | A public file/lock helper module in the SDK |
+| `kiro_crew.platform_compat`, `kiro_crew.loop_lock`, `kiro_crew._sqlite_compat`, `kiro_crew._facade_mirror`, `kiro_crew.dashboard.body_numbers` | module; `LoopBoundLock`; `sqlite3`; module; `body_int` | The staging cutter's pin and chmod helpers and the archive inputs' no-reparse reads (`platform_compat` as a module), and lock and body helpers with no policy | The staging cutter goes with `ctx.aws_cli.staging`; the rest the backend SDK names or the app restates |
 
 `crew/` is not in the table. Its runtime (`crew/runtime/container/`) is the container
 image's own program and imports Kiro Crew as a library on purpose, as it did in the
@@ -191,7 +195,7 @@ the page imported is replaced under `ui/src/host/`:
 
 | Built-in test | Here | Change |
 |---|---|---|
-| `test/test_aws_control_*.py` (29 files) and their helpers | `tests/` | Imports moved to `backend.*`; the route-table builders read `register_routes(ctx)` records (`tests/harness.py`); patches of `is_owner_dashboard_request` patch `_owner_refusal`; the owner refusal asserts `owner_only`; the hook tests start with a level-2 context; the composition guards scan this repository's layout. |
+| `test/test_aws_control_*.py` (29 files) and their helpers | `tests/` | Imports moved to `backend.*`; the route-table builders read `register_routes(ctx)` records (`tests/harness.py`); patches of `is_owner_dashboard_request` patch `_owner_refusal`; the owner refusal asserts `owner_only`; the hook tests start with a context at `_host.REQUIRED_SDK_LEVEL`; the composition guards scan this repository's layout. |
 | `test/test_core_aws_control_decoupling.py` | (stays in Kiro Crew) | It checks that core does not import the app. |
 | `src/.../aws_control/tests/test_aws_control_windows.py` | `tests/test_aws_control_windows.py` | Reads this repository's manifest; the discovery case serializes the parsed manifest instead of built-in discovery. |
 | `crew/runtime/container_tests/` | same path | The path fix above. The container suite runs in its own CI job with the image's dependencies and `CREW_CONTAINER_TESTS_REQUIRED=1`, as Kiro Crew's lane did. |
@@ -335,13 +339,13 @@ later release, after gaps 2, 3 and 4 above are closed.
 
 1. Push the port here and let CI go green. Call the full 40-hex SHA `C`.
 2. In the Kiro Crew release PR that adds the pin, run
-   `python3 scripts/adoption_pin.py compute <this URL> C --min-sdk-level 51` and add the
+   `python3 scripts/adoption_pin.py compute <this URL> C --min-sdk-level 61` and add the
    row it prints (with `legacyNav` `{"route": "/aws-control", "icon": "Cloud"}`) to
    `src/kiro_crew/apps/adoption-pins.json` (`compute` writes `1` without the flag; this
-   copy reads `ctx.aws_cli.harden_bucket`, App Kit level 51, above `permissions.hostData`
-   with `export.*` entries at 41, `awsCli` at 33 and `ctx.lifecycle` at 2, and `verify`
-   refuses a pin below the level the tree uses, so a host below level 51 keeps the
-   built-in); then
+   copy reads the backend SDK's error classes, App Kit level 61, above
+   `ctx.aws_cli.harden_bucket` at 51, `permissions.hostData` with `export.*` entries at
+   41, `awsCli` at 33 and `ctx.lifecycle` at 2, and `verify` refuses a pin below the
+   level the tree uses, so a host below level 61 keeps the built-in); then
    `python3 scripts/adoption_pin.py verify`.
 3. The KiroCrewApps row for `aws-control` switches to `"type": "git"`, this URL,
    `"ref": "C"`, never a branch name.

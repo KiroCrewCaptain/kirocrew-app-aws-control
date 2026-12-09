@@ -26,9 +26,14 @@ the app takes from the gateway comes through this file, in two kinds.
      drive is created and hardened through the host functions below, as the built-in
      did.
 
-2. **Host functions with no App Kit seam yet** (:data:`HOST_IMPORTS`). The built-in
-   imported them directly, and the app does nothing without them: the AWS CLI
-   chokepoint and its error type (``deploy.engine``), the paid-service consent gate
+2. **Names read by module** (:data:`HOST_IMPORTS`). The ``kiro_crew.apps.backend_sdk``
+   row is the public backend SDK: the error classes the gateway's seams raise
+   (``AWSError``, the artifact library's two, the durable-jobs two), the atomic write,
+   the owner-only ``mkdir``, the lock and link helpers, the sandbox tier and the
+   publish governance answer. Each is the gateway's own object or a call-time
+   delegate to it. Every other row is a host function with no App Kit seam yet. The
+   built-in imported them directly, and the app does nothing without them: the AWS CLI
+   chokepoint (``deploy.engine``), the paid-service consent gate
    (``aws_consent``), the profile registry, the security event log's internal-read
    audit (``hooks``), the snapshot the backup archives, the credential redactors and
    the sandbox's mask answers. They are resolved by name from the running gateway,
@@ -54,8 +59,10 @@ from aiohttp import web
 #: Must equal ``app.json`` ``name``.
 APP_NAME = "aws-control"
 
-#: The App Kit seam level this app is written against (``ctx.lifecycle``).
-REQUIRED_SDK_LEVEL = 2
+#: The App Kit seam level this app is written against: ``ctx.lifecycle`` (level 2),
+#: and the backend SDK's names in :data:`HOST_IMPORTS`, whose newest are the classes
+#: the AWS CLI and host-data seams raise (level 61).
+REQUIRED_SDK_LEVEL = 61
 
 logger = logging.getLogger(f"kirocrew.app.{APP_NAME}")
 
@@ -223,11 +230,10 @@ def sel() -> _Audit:
     return _AUDIT
 
 
-# ── host functions with no App Kit seam yet ──
+# ── names read by module: the public backend SDK, then host functions with no seam yet ──
 #
-# module the built-in imported from -> the names this app uses from it. A name may
-# be a function, a class, a constant or a submodule, exactly as the built-in's
-# ``from <module> import <name>`` read it.
+# module -> the names this app uses from it. A name may be a function, a class, a
+# constant or a submodule, exactly as a ``from <module> import <name>`` reads it.
 HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew": (
         "_facade_mirror",
@@ -238,39 +244,35 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "snapshot_redact",
     ),
     "kiro_crew._sqlite_compat": ("sqlite3",),
-    "kiro_crew.apps.job_sdk": ("JobError", "UnknownJobKind"),
-    "kiro_crew.apps.manager": ("app_data_dir",),
-    "kiro_crew.apps.seams": (),
-    "kiro_crew.artifacts": (
+    "kiro_crew.apps.backend_sdk": (
+        "AWSError",
         "ArtifactNotFoundError",
         "ArtifactValidationError",
-        "_validate_slug",
-        "get_default_store",
+        "JobError",
+        "UnknownJobKind",
+        "atomic_write",
+        "effective_sandbox_mode",
+        "file_lock",
+        "first_linked_ancestor",
+        "is_link_or_junction",
+        "mkdirs_owner_only",
+        "open_lock_file",
+        "publish_denied_reason",
     ),
-    "kiro_crew.atomic_write": ("atomic_write",),
+    "kiro_crew.apps.manager": ("app_data_dir",),
+    "kiro_crew.apps.seams": (),
+    "kiro_crew.artifacts": ("_validate_slug", "get_default_store"),
     "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
     "kiro_crew.dashboard.body_numbers": ("body_int",),
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
     "kiro_crew.deploy": ("engine", "iam", "profiles"),
-    "kiro_crew.deploy.engine": ("AWSError", "_checked", "_harden_bucket"),
+    "kiro_crew.deploy.engine": ("_checked", "_harden_bucket"),
     "kiro_crew.deploy.scan": ("is_credential_finding", "scan_content"),
     "kiro_crew.history": ("SESSIONS_DIR_NAME",),
     "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
     "kiro_crew.loop_lock": ("LoopBoundLock",),
-    "kiro_crew.owner_only_files": ("mkdirs_owner_only",),
     "kiro_crew.platform.context": ("redact_log_via_context",),
-    "kiro_crew.platform_compat": (
-        "file_lock",
-        "first_linked_ancestor",
-        "is_link_or_junction",
-        "open_lock_file",
-    ),
-    "kiro_crew.publish_governance": ("publish_denied_reason",),
-    "kiro_crew.sandbox": (
-        "carveout_shadowed_by_foreign_mask",
-        "crew_home_visible_spellings",
-        "effective_sandbox_mode",
-    ),
+    "kiro_crew.sandbox": ("carveout_shadowed_by_foreign_mask", "crew_home_visible_spellings"),
     "kiro_crew.security": (
         "redact",
         "redact_credentials",

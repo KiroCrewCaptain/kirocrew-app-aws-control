@@ -17,8 +17,9 @@ over unchanged:
   ``minKiroCrewVersion`` exports (a named import of a missing export fails the
   whole bundle at load);
 - ``minKiroCrewVersion`` set to the first Kiro Crew release line with every seam
-  the tree names (App Kit level 51, ``ctx.aws_cli.harden_bucket``), above the
-  ``ctx.lifecycle`` (level 2) the backend checks for itself.
+  the tree names: App Kit level 61, the backend SDK's error classes, which the
+  backend also checks for itself (``_host.REQUIRED_SDK_LEVEL``), above
+  ``ctx.aws_cli.harden_bucket`` (level 51).
 """
 
 from __future__ import annotations
@@ -43,8 +44,9 @@ HOST_MODULES = {
     "@kirocrew/app-sdk/ui",
 }
 
-#: What the host of ``minKiroCrewVersion`` (0.15.0) exports from each SDK module
-#: (its ``public/vendor/*.mjs`` stubs) that this bundle may name.
+#: What Kiro Crew 0.15.0 exports from each SDK module (its ``public/vendor/*.mjs``
+#: stubs) that this bundle may name. The host of ``minKiroCrewVersion`` (0.16.0)
+#: exports every one of them.
 HOST_EXPORTS = {
     "@kirocrew/app-sdk": {
         "useAppApi",
@@ -200,7 +202,7 @@ class TestTheBundle(unittest.TestCase):
 
 class TestTheManifest(unittest.TestCase):
     def test_declares_the_first_kiro_crew_with_the_seams(self) -> None:
-        self.assertEqual(_manifest().get("minKiroCrewVersion"), "0.15.0")
+        self.assertEqual(_manifest().get("minKiroCrewVersion"), "0.16.0")
 
     def test_what_adoption_compares_is_the_builtins(self) -> None:
         manifest, builtin = _manifest(), _builtin()
