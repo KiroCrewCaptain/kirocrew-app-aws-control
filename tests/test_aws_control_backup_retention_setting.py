@@ -18,6 +18,7 @@ import threading
 from pathlib import Path
 from typing import Any
 from unittest import mock
+from unittest.mock import AsyncMock
 
 import aws_control_backup_retention_helpers
 import pytest
@@ -594,7 +595,7 @@ class TestEveryTerminalSweepStateReachesTheStatusRead:
         monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda name: True)
         grant = mock.Mock(account=ACCOUNT)
         monkeypatch.setattr("kiro_crew.aws_consent.read_grant", lambda service: grant)
-        monkeypatch.setattr("kiro_crew.aws_consent.is_granted", lambda *a, **k: (True, ""))
+        monkeypatch.setattr("kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=True))
         real = _REAL_AUTHORIZE_UPLOAD
         calls = {"n": 0}
 
@@ -632,7 +633,7 @@ class TestEveryTerminalSweepStateReachesTheStatusRead:
         monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda name: enabled["on"])
         grant = mock.Mock(account=ACCOUNT)
         monkeypatch.setattr("kiro_crew.aws_consent.read_grant", lambda service: grant)
-        monkeypatch.setattr("kiro_crew.aws_consent.is_granted", lambda *a, **k: (True, ""))
+        monkeypatch.setattr("kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=True))
         calls = {"n": 0}
 
         def gate(*args: Any, **kwargs: Any) -> None:

@@ -26,6 +26,7 @@ from aws_control_routes_helpers import (
 )
 
 from backend import routes as routes_mod
+from kiro_crew import aws_consent
 from kiro_crew.deploy.engine import AWSError
 
 # Backup — status, run, nightly, restore
@@ -95,7 +96,7 @@ class TestBackupEndpoints:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=False)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=False)
             ),
             mock.patch.object(routes_mod.backup_mod, "nightly_enabled", return_value=False),
             mock.patch.object(routes_mod.backup_mod, "last_runs", return_value={}),
@@ -682,7 +683,7 @@ class TestBackupEndpoints:
             mock.patch.object(routes_mod.backup_mod, "last_runs", return_value={}),
             mock.patch.object(routes_mod, "_account_jobs", return_value={}),
             mock.patch.object(routes_mod.backup_mod, "install_identity", return_value=identity),
-            mock.patch.object(routes_mod.aws_consent, "refuse_and_log") as consent,
+            mock.patch.object(aws_consent, "refuse_and_log") as consent,
             mock.patch.object(routes_mod.storage_mod, "find_drive") as find,
         ):
             resp = asyncio.run(

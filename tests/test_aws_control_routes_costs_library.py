@@ -45,7 +45,7 @@ class TestCostsEndpoint:
             p3,
             mock.patch.object(routes_mod.costs_mod, "read_cached", return_value=cached),
             mock.patch.object(routes_mod.costs_mod, "is_fresh", return_value=True),
-            mock.patch.object(routes_mod.aws_consent, "refuse_and_log") as consent,
+            mock.patch.object(aws_consent, "refuse_and_log") as consent,
         ):
             resp = asyncio.run(
                 handlers[("GET", "/costs/{account}")](  # type: ignore[operator]
@@ -141,7 +141,7 @@ class TestCostsEndpoint:
             mock.patch.object(routes_mod.costs_mod, "read_cached", return_value=None),
             mock.patch.object(routes_mod.costs_mod, "is_fresh", return_value=False),
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=False)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=False)
             ),
         ):
             resp = asyncio.run(
@@ -166,7 +166,7 @@ class TestCostsEndpoint:
             p3,
             mock.patch.object(routes_mod.costs_mod, "_cache_path", return_value=cache),
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=False)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=False)
             ),
         ):
             try:
@@ -396,12 +396,12 @@ class TestLibrary:
                 AsyncMock(return_value=("prof", "us-west-2")),
             ),
             mock.patch.object(
-                routes_mod.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
             ),
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(side_effect=_consent_then_deny)
+                aws_consent, "refuse_and_log", AsyncMock(side_effect=_consent_then_deny)
             ),
             _drive_found(),
             mock.patch.object(routes_mod.storage_mod, "list_library_folders") as lister,
@@ -440,7 +440,7 @@ class TestLibrary:
                 AsyncMock(return_value=("prof", "us-west-2")),
             ),
             mock.patch.object(
-                routes_mod.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
             ),
@@ -571,7 +571,7 @@ class TestLibrary:
                 AsyncMock(side_effect=_resolve_then_lose),
             ),
             mock.patch.object(
-                routes_mod.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
             ),
@@ -895,10 +895,10 @@ class TestLibrary:
                 AsyncMock(return_value=("prof", "us-west-2")),
             ),
             mock.patch.object(
-                routes_mod.aws_consent, "probe_identity", AsyncMock(side_effect=_identity_then_move)
+                aws_consent, "probe_identity", AsyncMock(side_effect=_identity_then_move)
             ),
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(side_effect=_consent_then_deny)
+                aws_consent, "refuse_and_log", AsyncMock(side_effect=_consent_then_deny)
             ),
             _drive_found(),
             mock.patch.object(routes_mod, "publish_denied_reason", side_effect=_publish_then_deny),

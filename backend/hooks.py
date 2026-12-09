@@ -38,7 +38,7 @@ from . import _host
 from . import accounts as accounts_mod
 from . import backup as backup_mod
 from . import seams as seams_mod
-from ._host import JobError, UnknownJobKind, aws_consent, get_sdk
+from ._host import JobError, UnknownJobKind, get_sdk
 from .aws_values import SERVICE_S3
 
 logger = logging.getLogger(__name__)
@@ -177,7 +177,15 @@ async def _run_once(sdk: Any) -> None:
     # live at all. A repoint inside it keys ``due_for_nightly``, ``find_drive``
     # and the snapshot record to the wrong account, unattended and with nobody
     # reading a log.
-    identity = await aws_consent.probe_identity(profile, region, use_cache=False)
+    try:
+        identity = await _host.probe_identity(profile, region, refresh=True)
+    except PermissionError as exc:
+        # The gateway declined the probe and audited that itself; nothing ran.
+        logger.info(
+            "aws-control nightly: the identity check was refused (%s); skipping",
+            getattr(exc, "reason", "refused"),
+        )
+        return
     if not identity.ok or not identity.account:
         logger.info("aws-control nightly: account unresolved; skipping")
         return
@@ -198,9 +206,10 @@ async def _run_once(sdk: Any) -> None:
             if gap:
                 logger.info("aws-control nightly: transcripts withheld -- %s", gap)
         return
-    allowed = await aws_consent.refuse_and_log(SERVICE_S3, profile=profile, region=region)
-    if not allowed:
-        return  # refuse_and_log already logged + audited
+    # The gateway's consent check (``ctx.aws_cli.authorize``): the recorded grant and
+    # a live account check. A refusal is logged and audited by the gateway itself.
+    if await _host.authorize(SERVICE_S3, profile, region) is None:
+        return
     # The kinds this wake is actually for. A transcripts-only wake must not claim
     # a snapshot run, so each due bit gates its own kind independently.
     due_kinds = [

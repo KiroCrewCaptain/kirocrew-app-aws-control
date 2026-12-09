@@ -27,8 +27,8 @@ from aws_control_app_helpers import (  # noqa: F401 -- fixtures are used by name
     _request,
 )
 
+from kiro_crew import aws_consent
 from kiro_crew.deploy.engine import AWSError
-from backend import routes as routes_mod
 from backend import storage
 
 BUCKET = "kirocrew-drive-0123456789ab"
@@ -148,7 +148,7 @@ def _confirm(checked, aws=None):
         p1,
         p2,
         p3,
-        mock.patch.object(routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
+        mock.patch.object(aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
         mock.patch.object(drive_mod, "bucket_hardening", return_value=aws),
         mock.patch.object(storage, "new_bucket_name", return_value=BUCKET),
         mock.patch.object(storage, "_checked", side_effect=checked),

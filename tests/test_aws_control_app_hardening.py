@@ -23,6 +23,7 @@ from aws_control_app_helpers import (  # noqa: F401 -- fixtures are used by name
     _request,
 )
 
+from kiro_crew.deploy import engine as deploy_engine
 from kiro_crew import aws_consent
 from backend import accounts as accounts_mod
 from backend import routes as routes_mod
@@ -75,7 +76,7 @@ class TestStaleMappingGuard:
                 AsyncMock(return_value=("prof", "us-west-2")),
             ),
             mock.patch.object(
-                routes_mod.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account="444455556666")),
             ),
@@ -193,7 +194,7 @@ class TestRound16Hardening:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(
                 routes_mod.storage_mod, "find_drive", return_value="kirocrew-drive-abc"
@@ -519,7 +520,7 @@ class TestRound19Hardening:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(
                 routes_mod.storage_mod, "find_drive", return_value="kirocrew-drive-abc"
@@ -610,7 +611,7 @@ class TestRound22Hardening:
                 return_value=json.dumps({"Account": ACCOUNT}),
             ),
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=True),
-            mock.patch("kiro_crew.aws_consent.is_granted", return_value=(True, "")),
+            mock.patch("kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=True)),
             mock.patch(
                 "kiro_crew.aws_consent.read_grant",
                 return_value=SimpleNamespace(account=ACCOUNT),
@@ -656,13 +657,13 @@ class TestRound22Hardening:
                 AsyncMock(return_value=("p", "us-west-2")),
             ),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
             ),
             mock.patch.object(hooks.backup_mod, "due_for_nightly", return_value=True),
             mock.patch.object(hooks.backup_mod, "due_for_sessions_nightly", return_value=False),
-            mock.patch.object(hooks.aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
+            mock.patch.object(aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
             mock.patch.object(hooks.backup_mod.storage, "find_drive", return_value="bkt"),
         ):
             asyncio.run(hooks._run_once(sdk))
@@ -693,13 +694,13 @@ class TestRound22Hardening:
                 AsyncMock(return_value=("p", "us-west-2")),
             ),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
             ),
             mock.patch.object(hooks.backup_mod, "due_for_nightly", return_value=True),
             mock.patch.object(hooks.backup_mod, "due_for_sessions_nightly", return_value=False),
-            mock.patch.object(hooks.aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
+            mock.patch.object(aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
             mock.patch.object(hooks.backup_mod.storage, "find_drive", return_value="bkt"),
         ):
             asyncio.run(hooks._run_once(sdk))  # swallowed, not raised
@@ -887,7 +888,10 @@ class TestRound26Hardening:
     consent must name the account being uploaded to."""
 
     def _authorizing_env(self, grant_account: str):
-        """Everything authorizes except the grant's account, which is the variable."""
+        """Everything authorizes except the grant's account, which is the variable.
+
+        The gateway's consent check says yes and its ticket names the grant's account.
+        """
         grant = SimpleNamespace(
             service="s3",
             profile="p",
@@ -902,7 +906,7 @@ class TestRound26Hardening:
                 return_value=json.dumps({"Account": ACCOUNT}),
             ),
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=True),
-            mock.patch("kiro_crew.aws_consent.is_granted", return_value=(True, "")),
+            mock.patch("kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=True)),
             mock.patch("kiro_crew.aws_consent.read_grant", return_value=grant),
         )
 
@@ -955,7 +959,9 @@ class TestRound26Hardening:
                 payload_kind=backup.KIND_SNAPSHOT,
             )  # no raise
 
-    def test_grant_withdrawn_mid_build_refuses_the_upload(self):
+    def test_grant_withdrawn_mid_build_refuses_the_upload(self, caplog):
+        # The local half still holds, but the grant is gone by the time the gateway's
+        # consent check reads it: the check refuses and its line names the withdrawal.
         from backend import backup
 
         with (
@@ -966,9 +972,10 @@ class TestRound26Hardening:
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=True),
             mock.patch("kiro_crew.aws_consent.is_granted", return_value=(True, "")),
             mock.patch("kiro_crew.aws_consent.read_grant", return_value=None),
+            caplog.at_level(logging.WARNING, logger="kiro_crew.aws_consent"),
         ):
             backup.clear_stop()
-            with pytest.raises(RuntimeError, match="withdrawn"):
+            with pytest.raises(RuntimeError, match="consent no longer holds"):
                 backup._authorize_upload(
                     ACCOUNT,
                     "p",
@@ -976,6 +983,7 @@ class TestRound26Hardening:
                     caller=backup.CALLER_OWNER,
                     payload_kind=backup.KIND_SNAPSHOT,
                 )
+        assert "consent was withdrawn" in caplog.text
 
 
 class TestRound29Hardening:
@@ -1064,10 +1072,10 @@ class TestRound29Hardening:
         from backend import accounts
 
         for bad in ("not a region", "us-west-2; rm -rf ~", ""):
-            with mock.patch.object(accounts.engine, "run_aws", return_value=(0, bad, "")):
+            with mock.patch.object(deploy_engine, "run_aws", return_value=(0, bad, "")):
                 assert asyncio.run(accounts.configured_region("p")) == ""
         with mock.patch.object(
-            accounts.engine, "run_aws", return_value=(0, "ap-southeast-2\n", "")
+            deploy_engine, "run_aws", return_value=(0, "ap-southeast-2\n", "")
         ):
             assert asyncio.run(accounts.configured_region("p")) == "ap-southeast-2"
 

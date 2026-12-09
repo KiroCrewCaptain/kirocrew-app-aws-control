@@ -19,12 +19,16 @@
 * The key registry and the artifact library are read and edited through
   ``ctx.aws_profiles`` and ``ctx.artifact_library``, under the manifest's
   ``permissions.hostData``; a refusal answers with its reason code.
+* The AWS CLI, its identity probe and its paid-service consent come from
+  ``ctx.aws_cli``: a ticket serves only the scope that asked for it, and a job
+  thread asks on the gateway's loop or not at all.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -274,7 +278,7 @@ class TestHostDataSeams:
             harness.declared_host_data()
         )
 
-    @pytest.mark.parametrize("accessor", ["aws_profiles", "artifact_library"])
+    @pytest.mark.parametrize("accessor", ["aws_profiles", "artifact_library", "aws_cli"])
     def test_a_host_without_the_seam_refuses(self, bound_ctx, accessor):
         _host.bind(harness.make_ctx(**{accessor: None}))
         try:
@@ -311,3 +315,118 @@ class TestHostDataSeams:
 
     def test_a_local_files_permission_error_is_not_a_gateway_refusal(self):
         assert routes._refused_by_gateway(PermissionError("x")) is None
+
+
+class TestAwsCliSeam:
+    """Consent is the gateway's: its tickets, kept per scope, asked for on its loop."""
+
+    @staticmethod
+    def _consent(granted: bool):
+        return mock.patch("kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=granted))
+
+    def test_a_ticket_is_kept_only_inside_the_scope_that_asked(self):
+        with self._consent(True):
+            asyncio.run(_host.authorize("s3", "p", "us-west-2"))
+            assert _host._TICKETS.get() is None
+            with _host.consent_scope():
+                ticket = asyncio.run(self._authorize_in_this_context("s3"))
+                assert ticket is not None
+            assert _host._TICKETS.get() is None
+
+    @staticmethod
+    async def _authorize_in_this_context(service: str):
+        # ``asyncio.run`` runs in a copy of this context; read the hold back from it.
+        ticket = await _host.authorize(service, "p", "us-west-2")
+        held = _host._TICKETS.get()
+        assert held is not None and held[service][0] is ticket
+        return ticket
+
+    def test_a_refusal_is_no_ticket_and_holds_nothing(self):
+        with self._consent(False), _host.consent_scope():
+            assert asyncio.run(_host.authorize("s3", "p", "us-west-2")) is None
+            assert dict(_host._TICKETS.get() or {}) == {}
+
+    def test_a_job_thread_asks_on_the_gateway_loop(self, gateway_loop):
+        asked_on = []
+
+        async def consent(*_a, **_k):
+            asked_on.append(asyncio.get_running_loop())
+            return True
+
+        with (
+            mock.patch("kiro_crew.aws_consent.refuse_and_log", consent),
+            _host.consent_scope(),
+        ):
+            ticket = _host.authorize_from_thread("s3", "p", "us-west-2")
+            assert ticket is not None
+            assert _host._TICKETS.get()["s3"][0] is ticket
+        assert asked_on == [gateway_loop]
+
+    @pytest.mark.parametrize("loop", ["none", "stopped"])
+    def test_a_job_thread_with_no_running_gateway_loop_is_refused(self, loop):
+        stopped = asyncio.new_event_loop()
+        try:
+            with (
+                self._consent(True),
+                mock.patch.object(_host, "_gateway_loop", None if loop == "none" else stopped),
+            ):
+                assert _host.authorize_from_thread("s3", "p", "us-west-2") is None
+        finally:
+            stopped.close()
+
+    def test_the_gateway_loop_never_waits_on_itself(self, gateway_loop):
+        async def from_the_loop():
+            return _host.authorize_from_thread("s3", "p", "us-west-2")
+
+        with self._consent(True):
+            answer = asyncio.run_coroutine_threadsafe(from_the_loop(), gateway_loop).result(30)
+        assert answer is None
+
+    def test_a_consent_answer_that_never_comes_is_refused(self, gateway_loop):
+        cancelled = threading.Event()
+
+        async def never(*_a, **_k):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        with (
+            mock.patch("kiro_crew.aws_consent.refuse_and_log", never),
+            mock.patch.object(_host, "AUTHORIZE_TIMEOUT_SECS", 0.05),
+            _host.consent_scope(),
+        ):
+            assert _host.authorize_from_thread("s3", "p", "us-west-2") is None
+            assert dict(_host._TICKETS.get() or {}) == {}
+        # The abandoned check is cancelled on the gateway's loop, not left running.
+        assert cancelled.wait(30)
+
+    def test_a_consent_check_that_raises_is_refused(self, gateway_loop):
+        boom = AsyncMock(side_effect=RuntimeError("consent store unreadable"))
+        with (
+            mock.patch("kiro_crew.aws_consent.refuse_and_log", boom),
+            _host.consent_scope(),
+        ):
+            assert _host.authorize_from_thread("s3", "p", "us-west-2") is None
+            assert dict(_host._TICKETS.get() or {}) == {}
+
+    def test_a_malformed_target_probes_as_unverified(self):
+        identity = asyncio.run(_host.probe_identity("bad profile", "us-west-2"))
+        assert identity.ok is False
+        assert identity.detail == _host.INVALID_TARGET_DETAIL
+
+    def test_any_other_probe_refusal_is_raised(self, bound_ctx):
+        refused = bound_ctx.aws_cli.Refused("not_approved")
+        with mock.patch.object(
+            bound_ctx.aws_cli, "probe_identity", AsyncMock(side_effect=refused)
+        ):
+            with pytest.raises(PermissionError) as raised:
+                asyncio.run(_host.probe_identity("p", "us-west-2"))
+        assert raised.value.reason == "not_approved"
+
+    def test_a_paid_call_the_gateway_refuses_answers_403_with_its_code(self, bound_ctx):
+        response = routes._refused_by_gateway(bound_ctx.aws_cli.Refused("consent_required"))
+        assert response is not None
+        assert response.status == 403
+        assert _payload(response)["code"] == "consent_required"

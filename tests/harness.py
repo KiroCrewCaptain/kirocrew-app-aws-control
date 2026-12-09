@@ -10,18 +10,20 @@ prefix, so a test request uses the URL a dashboard request uses.
 ``AuditSDK`` and ``ScrubSDK`` (Kiro Crew is a pinned test dependency), the host's
 own owner gate, a lifecycle whose ``is_enabled`` asks the host's install
 record, so a fresh test home reads the app as off, as it did for the built-in,
-and the host's real ``ctx.aws_profiles`` and ``ctx.artifact_library``, which
+the host's real ``ctx.aws_profiles`` and ``ctx.artifact_library``, which
 :func:`host_data_granted` admits as an install whose owner approved this
-manifest's ``permissions.hostData``.
+manifest's ``permissions.hostData``, and :class:`FakeAwsCli` as ``ctx.aws_cli``,
+which checks every call by the gateway's own rules.
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 from unittest import mock
 
 from aiohttp import web
@@ -71,6 +73,7 @@ class FakeCtx:
     http_app: Any = None
     aws_profiles: Any = None
     artifact_library: Any = None
+    aws_cli: Any = None
     health: FakeHealth = field(default_factory=FakeHealth)
     fixed_data_dir: Path | None = None
 
@@ -106,9 +109,251 @@ def make_ctx(**overrides: Any) -> FakeCtx:
         "lifecycle": HostLifecycle(APP_NAME),
         "aws_profiles": AwsProfilesSDK(APP_NAME),
         "artifact_library": ArtifactLibrarySDK(APP_NAME),
+        "aws_cli": FakeAwsCli(),
     }
     values.update(overrides)
     return FakeCtx(**values)
+
+
+class FakeAwsCli:
+    """``ctx.aws_cli`` (App Kit level 33, ``harden_bucket`` 51) as a test's gateway runs it.
+
+    Every call is checked by the pinned gateway's own rules
+    (``kiro_crew.apps.aws_cli_sdk``): the frozen operation table and the argv's shape,
+    the profile and region, a file operand inside a live :meth:`staging` directory,
+    ``create-bucket``'s region and the bucket-owner pins, and for a paid service a
+    ticket this fake issued for that service and profile, unexpired, its region the
+    call's. A refusal raises the gateway's own ``AwsCliRefused``, is recorded in
+    :attr:`refusals`, and runs nothing.
+
+    What the gateway reaches, this reaches as the built-in's suite patched it, looked up
+    per call: :meth:`authorize` asks ``kiro_crew.aws_consent.refuse_and_log`` and names
+    the account the recorded grant names, as the gateway does, or for a test that
+    answers consent without recording a grant, the account this fake's last
+    :meth:`probe_identity` of that profile answered (none: no account);
+    :meth:`probe_identity` is ``kiro_crew.aws_consent.probe_identity``; a call runs
+    ``kiro_crew.deploy.engine.run_aws`` with ``--region`` appended where the gateway
+    appends it (:attr:`calls`), and :meth:`checked` raises through the engine's
+    ``checked_output``. :meth:`staging` is the gateway's own pinned staging directory.
+
+    Not modelled: the owner's approval and enable (``grant_refusal``), the live account
+    probe and ``head-bucket`` before a paid call, the body handed over as a descriptor
+    (it is passed by name, as the gateway does on Windows), and the credential redaction
+    of the CLI's output. The redaction is left out on purpose: the app redacts what it
+    shows, and these tests pin that, which a second pass in front of it would hide.
+    """
+
+    def __init__(self) -> None:
+        #: ``(argv as dispatched, profile)`` of every call that ran.
+        self.calls: list[tuple[list[str], str]] = []
+        #: The reason of every refusal, in order.
+        self.refusals: list[str] = []
+        #: ``(service, profile, region)`` of every :meth:`authorize` that issued a ticket.
+        self.authorized: list[tuple[str, str, str]] = []
+        self._tickets: set[Any] = set()
+        self._probed: dict[tuple[str, str], str] = {}
+        self._live: set[Any] = set()
+        self._created: dict[str, tuple[str, str, Any, float]] = {}
+
+    @property
+    def Refused(self) -> type[Exception]:  # noqa: N802 - the seam's own name
+        from kiro_crew.apps.aws_cli_sdk import AwsCliRefused
+
+        return AwsCliRefused
+
+    @property
+    def AWSError(self) -> type[Exception]:  # noqa: N802 - the seam's own name
+        from kiro_crew.deploy.engine import AWSError
+
+        return AWSError
+
+    @property
+    def HardeningFailed(self) -> type[Exception]:  # noqa: N802 - the seam's own name
+        from kiro_crew.apps.aws_cli_harden import BucketHardeningFailed
+
+        return BucketHardeningFailed
+
+    def _refuse(self, reason: str) -> Exception:
+        self.refusals.append(reason)
+        return self.Refused(reason)
+
+    def issue(self, service: str, profile: str, region: str, account: str) -> Any:
+        """A ticket for *service*, as :meth:`authorize` issues one, with no consent asked."""
+        from kiro_crew.apps.aws_cli_sdk import TICKET_TTL_SECS, ConsentTicket
+
+        ticket = ConsentTicket(
+            service=service,
+            profile=profile,
+            region=region,
+            account=account,
+            _grant={},
+            _expires=time.monotonic() + TICKET_TTL_SECS,
+        )
+        self._tickets.add(ticket)
+        return ticket
+
+    @contextlib.contextmanager
+    def staging(self, prefix: str = "aws-") -> Iterator[Any]:
+        from kiro_crew.apps.aws_cli_sdk import MAX_PREFIX_CHARS, StagingDir
+        from kiro_crew.deploy.transfer_staging import pinned_staging
+
+        if (
+            not isinstance(prefix, str)
+            or len(prefix) > MAX_PREFIX_CHARS
+            or not all(c.isalnum() or c in "-_" for c in prefix)
+        ):
+            raise self._refuse("invalid_prefix")
+        with pinned_staging(prefix) as (path, dir_fd):
+            handle = StagingDir(path=path, dir_fd=dir_fd)
+            self._live.add(handle)
+            try:
+                yield handle
+            finally:
+                self._live.discard(handle)
+
+    async def authorize(self, service: str, *, profile: str, region: str) -> Any:
+        from kiro_crew import aws_consent
+        from kiro_crew.apps import aws_cli_sdk
+
+        if (
+            service not in set(aws_cli_sdk.PAID_SERVICES.values())
+            or aws_cli_sdk.profile_refusal(profile)
+            or aws_cli_sdk.region_refusal(region)
+        ):
+            self.refusals.append("invalid_args")
+            return None
+        if not await aws_consent.refuse_and_log(service, profile=profile, region=region):
+            self.refusals.append("consent_required")
+            return None
+        grant = aws_consent.read_grant(service)
+        if grant is not None:
+            account = grant.account or ""
+        else:
+            account = self._probed.get((profile, region), "")
+        self.authorized.append((service, profile, region))
+        return self.issue(service, profile, region, account)
+
+    async def probe_identity(self, profile: str, region: str, *, refresh: bool = False) -> Any:
+        from kiro_crew import aws_consent
+        from kiro_crew.apps import aws_cli_sdk
+
+        refused = aws_cli_sdk.profile_refusal(profile) or aws_cli_sdk.region_refusal(region)
+        if refused:
+            raise self._refuse(refused)
+        identity = await aws_consent.probe_identity(profile, region, use_cache=not refresh)
+        if getattr(identity, "ok", False):
+            self._probed[(profile, region)] = getattr(identity, "account", "") or ""
+        return identity
+
+    def _consent_refusal(self, service: str, profile: str, region: str, ticket: Any) -> str:
+        if ticket not in self._tickets or ticket.service != service or ticket.profile != profile:
+            return "consent_required"
+        if region and region != ticket.region:
+            return "region_mismatch"
+        return "" if time.monotonic() < ticket._expires else "consent_required"
+
+    def run(
+        self,
+        args: Sequence[str],
+        profile: str,
+        timeout: int = 30,
+        *,
+        region: str = "",
+        staging: Any = None,
+        consent: Any = None,
+    ) -> tuple[int, str, str]:
+        from kiro_crew.apps import aws_cli_sdk as sdk
+        from kiro_crew.apps.aws_cli_operations import CONFIGURE_ENTRY, VERSION_ENTRY, entry_of
+        from kiro_crew.deploy import engine
+
+        refused = sdk.args_refusal(args)
+        if refused:
+            raise self._refuse(refused)
+        args = sdk._canonical(args)
+        entry = entry_of(args)
+        refused = (
+            sdk.profile_refusal(profile)
+            or sdk.region_refusal(region)
+            or sdk._timeout_refusal(timeout)
+        )
+        if refused:
+            raise self._refuse(refused)
+        service = sdk.PAID_SERVICES.get(args[0])
+        if service is not None:
+            refused = self._consent_refusal(service, profile, region, consent)
+            if refused:
+                raise self._refuse(refused)
+        if staging is not None and staging not in self._live:
+            raise self._refuse("staging_not_owned")
+        call_region = consent.region if service is not None else region
+        scoped = entry not in (VERSION_ENTRY, CONFIGURE_ENTRY)
+        account = consent.account if service is not None else ""
+        refused = sdk.file_refusal(args, staging) or (
+            (sdk._region_bound(args, call_region) or sdk._owner_bound(args, account))
+            if scoped
+            else ""
+        )
+        if refused:
+            raise self._refuse(refused)
+        argv = list(args) + (["--region", call_region] if call_region and scoped else [])
+        self.calls.append((list(argv), profile))
+        rc, out, err = engine.run_aws(argv, profile, timeout)
+        if rc == 0 and entry == sdk.CREATE_BUCKET_ENTRY:
+            bucket = sdk._bucket_of(args)
+            expires = time.monotonic() + sdk.HARDEN_WINDOW_SECS
+            self._created[bucket] = (profile, call_region, consent, expires)
+        return rc, out, err
+
+    def checked(
+        self,
+        args: Sequence[str],
+        profile: str,
+        *,
+        action: str,
+        timeout: int = 30,
+        region: str = "",
+        staging: Any = None,
+        consent: Any = None,
+    ) -> str:
+        from kiro_crew.deploy.engine import checked_output
+
+        rc, out, err = self.run(
+            args, profile, timeout, region=region, staging=staging, consent=consent
+        )
+        return checked_output(rc, out, err, action=action)
+
+    def harden_bucket(self, bucket: str) -> tuple[str, ...]:
+        from kiro_crew.apps import aws_cli_harden
+
+        created = self._created.pop(bucket, None)
+        if created is None or created[3] <= time.monotonic():
+            raise self._refuse("not_just_created")
+        profile, region, ticket, _expires = created
+        return aws_cli_harden.run_steps(
+            bucket,
+            profile,
+            region,
+            refusal=lambda: self._consent_refusal("s3", profile, region, ticket),
+            audit=lambda *_row: None,
+        )
+
+
+@contextlib.contextmanager
+def paid_consent(
+    profile: str, region: str, account: str, services: Sequence[str] = ("s3",)
+) -> Iterator[None]:
+    """A consent scope holding a ticket for each of *services*, as a route's check leaves it.
+
+    For a test that calls a storage function straight, with no route in front of it to
+    ask the bound ``ctx.aws_cli`` first.
+    """
+    from backend import _host
+
+    aws = _host.aws_cli()
+    with _host.consent_scope():
+        for service in services:
+            _host._hold(service, aws.issue(service, profile, region, account))
+        yield
 
 
 def _library_record(artifact: Any) -> dict[str, Any]:

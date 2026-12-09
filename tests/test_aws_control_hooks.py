@@ -71,7 +71,7 @@ class TestRunOnceEarlyReturns:
             mock.patch.object(
                 hooks.accounts_mod, "resolve_default_account_profile", AsyncMock(return_value=None)
             ),
-            mock.patch.object(hooks.aws_consent, "probe_identity") as probe,
+            mock.patch.object(aws_consent, "probe_identity") as probe,
         ):
             _run(hooks._run_once(sdk))
         assert hook_logs() == ["aws-control nightly: no healthy registered key; skipping"]
@@ -93,7 +93,7 @@ class TestRunOnceEarlyReturns:
                 AsyncMock(return_value=("p", "us-west-2")),
             ),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=False, account="")),
             ) as probe,
@@ -113,7 +113,7 @@ class TestRunOnceEarlyReturns:
                 AsyncMock(return_value=("p", "us-west-2")),
             ),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=False, account="")),
             ),
@@ -135,7 +135,7 @@ class TestRunOnceEarlyReturns:
                 AsyncMock(return_value=("p", "us-west-2")),
             ),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account="")),
             ),
@@ -156,14 +156,14 @@ class TestRunOnceEarlyReturns:
                 AsyncMock(return_value=("p", "us-west-2")),
             ),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
             ),
             mock.patch.object(hooks.backup_mod, "due_for_nightly", return_value=False),
             mock.patch.object(hooks.backup_mod, "due_for_sessions_nightly", return_value=False),
             mock.patch.object(hooks.backup_mod, "nightly_sessions_enabled", return_value=False),
-            mock.patch.object(hooks.aws_consent, "refuse_and_log") as refuse,
+            mock.patch.object(aws_consent, "refuse_and_log") as refuse,
         ):
             _run(hooks._run_once(sdk))
         # Nothing withheld transcripts, so the not-due return is silent.
@@ -183,13 +183,13 @@ class TestRunOnceEarlyReturns:
                 AsyncMock(return_value=("p", "us-west-2")),
             ),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
             ),
             mock.patch.object(hooks.backup_mod, "due_for_nightly", return_value=True),
             mock.patch.object(hooks.backup_mod, "due_for_sessions_nightly", return_value=False),
-            mock.patch.object(hooks.aws_consent, "refuse_and_log", AsyncMock(return_value=False)),
+            mock.patch.object(aws_consent, "refuse_and_log", AsyncMock(return_value=False)),
             mock.patch.object(hooks.backup_mod.storage, "find_drive", return_value=""),
         ):
             _run(hooks._run_once(sdk))
@@ -212,7 +212,7 @@ class TestClaimsTheRunThroughTheSdk:
                 AsyncMock(return_value=("p", "us-west-2")),
             ),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
             ),
@@ -220,7 +220,7 @@ class TestClaimsTheRunThroughTheSdk:
             mock.patch.object(
                 hooks.backup_mod, "due_for_sessions_nightly", return_value=sessions_due
             ),
-            mock.patch.object(hooks.aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
+            mock.patch.object(aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
             mock.patch.object(hooks.backup_mod.storage, "find_drive", return_value=bucket),
         ):
             _run(hooks._run_once(sdk))
@@ -300,7 +300,7 @@ class TestADriveLookupThatRaisesIsRecorded:
                 AsyncMock(return_value=("p", "us-west-2")),
             ),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
             ),
@@ -308,7 +308,7 @@ class TestADriveLookupThatRaisesIsRecorded:
             mock.patch.object(
                 hooks.backup_mod, "due_for_sessions_nightly", return_value=sessions_due
             ),
-            mock.patch.object(hooks.aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
+            mock.patch.object(aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
             mock.patch.object(
                 hooks.backup_mod.storage,
                 "find_drive",
@@ -356,13 +356,13 @@ class TestADriveLookupThatRaisesIsRecorded:
                 AsyncMock(return_value=("p", "us-west-2")),
             ),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
             ),
             mock.patch.object(hooks.backup_mod, "due_for_nightly", return_value=True),
             mock.patch.object(hooks.backup_mod, "due_for_sessions_nightly", return_value=True),
-            mock.patch.object(hooks.aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
+            mock.patch.object(aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
             mock.patch.object(
                 hooks.backup_mod.storage,
                 "find_drive",

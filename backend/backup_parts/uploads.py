@@ -251,16 +251,17 @@ def _authorize_upload(
     """
     import json as _json
 
-    from .._host import aws_consent
+    from .. import _host
     from .._host import is_app_enabled
     from .._host import _checked
     from ..aws_values import SERVICE_S3
 
-    # Order matters: the network round-trip (STS) runs FIRST, and the cheap
-    # local decisions (app enabled, consent) run LAST — so no seconds-long
-    # window sits between a local check and put_file for a withdrawal to slip
-    # into. TOCTOU cannot be zero here (the upload itself takes time), but no
-    # check is separated from the upload by another blocking call.
+    # Order matters: the network round-trips (STS, then the gateway's consent check,
+    # which probes the account again) run FIRST, and the cheap local decisions (app
+    # enabled, the scheduled-only grants, teardown) run LAST -- so no seconds-long
+    # window sits between a local check and put_file for a withdrawal to slip into.
+    # TOCTOU cannot be zero here (the upload itself takes time), but no local check
+    # is separated from the upload by another blocking call.
     out = _checked(
         ["sts", "get-caller-identity", "--output", "json"],
         profile,
@@ -277,49 +278,37 @@ def _authorize_upload(
             caller=caller,
             operation=operation,
         )
+    # The gateway's consent check (``ctx.aws_cli.authorize``, asked on its own loop
+    # from this worker thread): the recorded grant for this profile and region, and
+    # a live check that the profile still resolves to the account the grant names. A
+    # refusal is logged and audited by the gateway with its reason; here it refuses
+    # the upload. The ticket it issues is kept for this run's paid calls, which the
+    # gateway refuses without one, and it is ONE record: the account below is the
+    # one the gateway verified, so profile, region and account cannot be judged
+    # against two different grants.
+    ticket = _host.authorize_from_thread(SERVICE_S3, profile, region)
+    if ticket is None:
+        _refuse_upload(
+            account,
+            "S3 consent no longer holds; upload refused",
+            caller=caller,
+            operation=operation,
+        )
+    # The live account (above) matching the target is not enough on its own: the
+    # grant may name a DIFFERENT account that was configured under this same profile
+    # name in between, and the upload would then proceed on a consent the owner never
+    # gave for THIS account.
+    if getattr(ticket, "account", "") != account:
+        _refuse_upload(
+            account,
+            "the recorded S3 consent does not name this account; upload refused",
+            caller=caller,
+            operation=operation,
+        )
     if not is_app_enabled("aws-control"):
         _refuse_upload(
             account,
             "aws-control was disabled during the backup build; upload refused",
-            caller=caller,
-            operation=operation,
-        )
-    # ONE read of the grant: the profile+region check below and the account check
-    # after it both judge this record, so they cannot disagree about which grant
-    # is in force.
-    grant = aws_consent.read_grant(SERVICE_S3)
-    granted, reason = aws_consent.is_granted(
-        SERVICE_S3, profile=profile, region=region, grant=grant
-    )
-    if not granted:
-        _refuse_upload(
-            account,
-            f"S3 consent no longer holds; upload refused: {reason}",
-            caller=caller,
-            operation=operation,
-        )
-    # `is_granted` is only the LOCAL half of the gate and its own docstring says
-    # so: it matches profile+region and deliberately does not look at the
-    # account. Checking the live account (above) against our target is therefore
-    # not enough on its own -- the recorded grant may belong to a DIFFERENT
-    # account that was configured under this same profile name in between, in
-    # which case this upload would proceed on a consent the owner never gave for
-    # THIS account. `aws_consent.authorize` exists for exactly this pairing but
-    # is async and re-probes; this worker is sync and has already probed through
-    # the package's single sync chokepoint, so the grant's account is compared
-    # here instead. A grant naming no account is refused for the same reason
-    # `authorize` refuses one: it cannot be verified against anything.
-    if grant is None:
-        _refuse_upload(
-            account,
-            "S3 consent was withdrawn during the backup build; upload refused",
-            caller=caller,
-            operation=operation,
-        )
-    if not grant.account or grant.account != account:
-        _refuse_upload(
-            account,
-            "the recorded S3 consent does not name this account; upload refused",
             caller=caller,
             operation=operation,
         )
@@ -548,23 +537,22 @@ def _authorize_recovery_read(profile: str, region: str, *, account: str) -> Opti
     could happen, so it cannot speak for it.
 
     The same four questions :func:`_authorize_upload` asks, in the same order and for
-    the same reason it documents: the network round-trip runs FIRST and the cheap
+    the same reason it documents: the network round-trips run FIRST and the cheap
     local decisions LAST, so no window sits between a local check and the call it
     guards. The two gates differ only in what a refusal DOES -- the upload raises,
     because a refused upload is a failed run, while this returns a reason, because a
     refused recovery is the honest refusal the restore already had.
 
-    The stored grant is read ONCE and its profile, region and account all checked
-    against that single snapshot. Grant reads are unlocked while writes take the
-    consent lock, so checking profile and region against one read and the account
-    against a second would let a re-grant landing between them satisfy each half from
-    a different record -- a refusal turned into an allow. A profile repointed between
-    the grant and now must not reach AWS under a consent the owner never gave for THIS
-    account, which is a different question from whether any S3 consent exists.
+    Consent is the gateway's one decision on one grant record (``ctx.aws_cli.authorize``):
+    it re-reads the record after its live account check and issues nothing when the
+    record changed in between, so profile, region and account are never judged against
+    two snapshots. The ticket names the account it verified, and a profile repointed
+    between the grant and now must not reach AWS under a consent the owner never gave
+    for THIS account, which is a different question from whether any S3 consent exists.
     """
     import json as _json
 
-    from .._host import aws_consent
+    from .. import _host
     from .._host import is_app_enabled
     from .._host import _checked
     from ..aws_values import SERVICE_S3, credential_source
@@ -585,25 +573,18 @@ def _authorize_recovery_read(profile: str, region: str, *, account: str) -> Opti
         live = ""
     if live != account:
         return "this connection does not point at the requested account"
+    # The gateway's consent check, as :func:`_authorize_upload` asks it: one decision
+    # on one grant record, with the account it names verified live, logged and
+    # audited by the gateway when it refuses. The ticket is kept for the read.
+    ticket = _host.authorize_from_thread(SERVICE_S3, profile, region)
+    if ticket is None:
+        return (
+            f"S3 use is not confirmed for {credential_source(profile)} in region "
+            f"{region or '(provider default)'}, so no consent covers reading the "
+            "recorded version"
+        )
+    if getattr(ticket, "account", "") != account:
+        return "the recorded S3 consent does not name this account"
     if not is_app_enabled("aws-control"):
         return "aws-control was disabled before the recorded version could be read"
-    # ONE read of the grant, with all three fields checked against that one snapshot.
-    # Grant reads are unlocked while writes take the consent lock, so asking
-    # `is_granted` (which reads the grant and checks profile and region) and then
-    # reading the grant AGAIN for its account compares two different snapshots: a
-    # re-grant landing between them passes the profile check against the old record
-    # and the account check against the new one, which turns a refusal into an allow.
-    # One snapshot cannot disagree with itself. `_authorize_upload` reads the grant
-    # once in the same way.
-    grant = aws_consent.read_grant(SERVICE_S3)
-    if grant is None:
-        return "S3 use is not confirmed, so no consent covers reading the recorded version"
-    if grant.profile != profile or grant.region != region:
-        return (
-            "the S3 grant names "
-            f"{credential_source(grant.profile)} in region "
-            f"{grant.region or '(provider default)'}, which is not this call"
-        )
-    if not grant.account or grant.account != account:
-        return "the recorded S3 consent does not name this account"
     return None

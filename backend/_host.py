@@ -22,10 +22,14 @@ the app takes from the gateway comes through this file, in two kinds.
      caller ``app:aws-control`` and operation ``aws-control.<verb>``;
    - ``ctx.data_dir``, as :func:`app_data_dir`. Before a hook bound the context
      there is none, and the read is refused;
-   - ``ctx.aws_cli`` with its ``harden_bucket`` (level 51), as :func:`bucket_hardening`:
-     the gateway creates the drive bucket and locks it down itself. Without it the
-     drive is created and hardened through the host functions below, as the built-in
-     did;
+   - ``ctx.aws_cli`` (level 33), as :func:`aws_cli`: the AWS CLI through the gateway's
+     chokepoint. Its identity probe is :func:`probe_identity`, and its paid-service
+     consent is :func:`authorize` on the event loop and :func:`authorize_from_thread`
+     on a job thread, each keeping the ticket for the calls the same task makes
+     (:func:`consent_scope`). With its ``harden_bucket`` (level 51), as
+     :func:`bucket_hardening`, the gateway creates the drive bucket and locks it down
+     itself. Without it the drive is created and hardened through the host functions
+     below, as the built-in did;
    - ``ctx.aws_profiles`` (level 39, ``permissions.hostData`` ``awsProfiles.*``), as
      :func:`aws_profiles`: the key registry, read, added to and removed from by the
      gateway under the registry's own lock, the AWS CLI's profile names, and the
@@ -41,8 +45,8 @@ the app takes from the gateway comes through this file, in two kinds.
    content checks a Library push must pass. Each is the gateway's own object or a
    call-time delegate to it. Every other row is a host function with no App Kit seam
    yet. The built-in imported them directly, and the app does nothing without them:
-   the AWS CLI chokepoint (``deploy.engine``), the paid-service consent gate
-   (``aws_consent``), the profile registry's region helpers, the security event log's
+   the AWS CLI chokepoint (``deploy.engine``), the profile registry's region helpers,
+   the security event log's
    internal-read audit (``hooks``), the snapshot the backup archives, the conversation
    export's log redaction and the sandbox's mask answers. They are resolved by name
    from the running gateway, one at a time, each with a stand-in for a gateway that
@@ -63,12 +67,18 @@ body integer are the app's own copies (``aws_values``, ``_facade_mirror``,
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
+import contextlib
+import contextvars
 import importlib
 import logging
 import sqlite3 as _stdlib_sqlite3
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from types import MappingProxyType
+from typing import Any, Awaitable, Callable, Iterator, Mapping
 
 from aiohttp import web
 
@@ -102,11 +112,24 @@ class HostUnavailable(RuntimeError):
 
 _ctx: Any = None
 
+#: The gateway's event loop, the one ``ctx.aws_cli.authorize`` must be awaited on, as
+#: :func:`bind` last saw it running. A job thread has no loop of its own and reaches
+#: this one through :func:`authorize_from_thread`.
+_gateway_loop: asyncio.AbstractEventLoop | None = None
+
 
 def bind(ctx: Any) -> None:
-    """Make *ctx* the context the domain modules read their seams from."""
-    global _ctx
+    """Make *ctx* the context the domain modules read their seams from.
+
+    Called on the gateway's loop from ``on_startup``, which is where the loop a job
+    thread authorizes on is learned. A call with no running loop keeps the one known.
+    """
+    global _ctx, _gateway_loop
     _ctx = ctx
+    try:
+        _gateway_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        pass
 
 
 def context() -> Any:
@@ -217,6 +240,146 @@ def artifact_library() -> Any:
     return seam
 
 
+def aws_cli() -> Any:
+    """``ctx.aws_cli``: the AWS CLI through the gateway's chokepoint (App Kit level 33).
+
+    The gateway puts it on the context of an app whose manifest declares
+    ``permissions.awsCli``, the operations of its frozen table this app runs. Every
+    call re-reads the owner's approval of that operation and the app's enable, checks
+    the argv against the table, appends ``--profile`` and ``--region`` itself, and
+    writes one audit row, allowed or denied. A paid-service call (``s3``, ``s3api``,
+    ``ce``) also needs the consent ticket :func:`authorize` keeps. A refusal raises
+    its ``Refused`` (a ``PermissionError`` carrying ``reason``), having run nothing.
+    A context without the seam refuses, as a missing host function did.
+    """
+    seam = getattr(_ctx, "aws_cli", None)
+    if seam is None:
+        raise HostUnavailable("this Kiro Crew does not provide ctx.aws_cli")
+    return seam
+
+
+#: The probe's answer for a profile or region the gateway will not pass to the CLI:
+#: the consent gate's own wording, which the built-in's probe answered with.
+INVALID_TARGET_DETAIL = "The configured AWS profile or region is not valid."
+_INVALID_TARGET_REASONS = frozenset({"invalid_profile", "invalid_region"})
+
+
+@dataclass(frozen=True)
+class UnverifiedIdentity:
+    """An identity probe the gateway did not run, shaped as its answer is."""
+
+    ok: bool = False
+    account: str = ""
+    arn: str = ""
+    detail: str = ""
+
+
+async def probe_identity(profile: str, region: str, *, refresh: bool = False) -> Any:
+    """Which account *profile* resolves to: ``ctx.aws_cli.probe_identity`` (level 33).
+
+    The free ``sts:GetCallerIdentity`` the consent cards show, cached briefly by the
+    gateway unless *refresh*. A profile or region the gateway refuses as malformed
+    answers unverified, with the wording the built-in's probe used; any other refusal
+    (the operation not approved, the app off) raises, having run nothing.
+    """
+    try:
+        return await aws_cli().probe_identity(profile, region, refresh=refresh)
+    except PermissionError as exc:
+        if getattr(exc, "reason", None) in _INVALID_TARGET_REASONS:
+            return UnverifiedIdentity(detail=INVALID_TARGET_DETAIL)
+        raise
+
+
+# ── paid-service consent: the gateway's tickets, kept per task ──
+
+#: How long :func:`authorize_from_thread` waits for the gateway's answer: its grant
+#: reads and the live identity probe, whose own budget is 15 seconds.
+AUTHORIZE_TIMEOUT_SECS = 60.0
+
+#: consent service -> (the gateway's ticket, when this app received it), for the task
+#: or thread inside one :func:`consent_scope`. ``None`` outside every scope, where no
+#: ticket is kept. Never mutated in place: a copy is set, so a thread that copied the
+#: context never sees another task's ticket.
+_TICKETS: contextvars.ContextVar[Mapping[str, tuple[Any, float]] | None] = contextvars.ContextVar(
+    "aws_control_consent_tickets", default=None
+)
+
+
+@contextlib.contextmanager
+def consent_scope() -> Iterator[None]:
+    """Keep the tickets :func:`authorize` issues for the calls inside this block.
+
+    Opened by every route and by the backup runner, so a ticket serves only the
+    request or run that asked for it, and is gone when it ends.
+    """
+    token = _TICKETS.set(MappingProxyType({}))
+    try:
+        yield
+    finally:
+        _TICKETS.reset(token)
+
+
+def _hold(service: str, ticket: Any) -> None:
+    held = _TICKETS.get()
+    if held is None or ticket is None:
+        return
+    _TICKETS.set(MappingProxyType({**held, service: (ticket, time.monotonic())}))
+
+
+async def authorize(service: str, profile: str, region: str) -> Any:
+    """``ctx.aws_cli.authorize``: a consent ticket for *service*, or ``None``.
+
+    The operator's recorded grant for *profile* and *region* and a live check that the
+    profile still resolves to the account it names, made by the gateway, which logs
+    and audits a refusal itself. Awaited on the gateway's loop; the ticket is kept in
+    the current :func:`consent_scope` for the paid calls that follow.
+    """
+    ticket = await aws_cli().authorize(service, profile=profile, region=region)
+    _hold(service, ticket)
+    return ticket
+
+
+def authorize_from_thread(service: str, profile: str, region: str) -> Any:
+    """:func:`authorize` from a job thread, on the gateway's loop; ``None`` refuses.
+
+    ``ctx.aws_cli.authorize`` must run on the gateway's loop, and a job thread has
+    none, so the coroutine is handed to that loop (``run_coroutine_threadsafe``) and
+    this thread waits for its answer, at most :data:`AUTHORIZE_TIMEOUT_SECS`. Fails
+    closed: no loop known or running, a call from the loop's own thread (which would
+    wait on itself), a timeout or any error answers ``None``, as no grant does.
+    """
+    loop = _gateway_loop
+    if loop is None or loop.is_closed() or not loop.is_running():
+        logger.warning("aws-control: no gateway loop to authorize %s on; refused", service)
+        return None
+    try:
+        on_loop = asyncio.get_running_loop() is loop
+    except RuntimeError:
+        on_loop = False
+    if on_loop:
+        logger.warning("aws-control: %s authorized from the loop's own thread; refused", service)
+        return None
+    try:
+        seam = aws_cli()
+        future = asyncio.run_coroutine_threadsafe(
+            seam.authorize(service, profile=profile, region=region), loop
+        )
+    except Exception:  # noqa: BLE001 - no ticket is the only answer a failure may give
+        logger.warning("aws-control: %s consent could not be asked; refused", service)
+        return None
+    try:
+        ticket = future.result(AUTHORIZE_TIMEOUT_SECS)
+    except concurrent.futures.TimeoutError:
+        future.cancel()
+        logger.warning("aws-control: %s consent did not answer in time; refused", service)
+        return None
+    except Exception:  # noqa: BLE001 - as above
+        logger.warning("aws-control: %s consent could not be checked; refused", service)
+        return None
+    _hold(service, ticket)
+    return ticket
+
+
 def app_data_dir(name: str = APP_NAME) -> Path:
     """This app's data directory: ``ctx.data_dir``.
 
@@ -279,7 +442,6 @@ def sel() -> _Audit:
 # constant or a submodule, exactly as a ``from <module> import <name>`` reads it.
 HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew": (
-        "aws_consent",
         "hooks",
         "platform_compat",
         "snapshot",
@@ -321,7 +483,6 @@ _EXCEPTIONS = frozenset({"AWSError", "JobError", "UnknownJobKind", "ArtifactNotF
 #: Names that are modules: their stand-in raises on the first attribute read.
 _MODULES = frozenset(
     {
-        "aws_consent",
         "hooks",
         "platform_compat",
         "snapshot",

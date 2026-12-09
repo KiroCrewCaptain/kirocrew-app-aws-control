@@ -80,7 +80,7 @@ def _enabled_owner_env():
             AsyncMock(return_value=("prof", "us-west-2")),
         ),
         mock.patch.object(
-            routes_mod.aws_consent,
+            aws_consent,
             "probe_identity",
             AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
         ),
@@ -88,7 +88,7 @@ def _enabled_owner_env():
 
 
 def _consent_ok():
-    return mock.patch.object(routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True))
+    return mock.patch.object(aws_consent, "refuse_and_log", AsyncMock(return_value=True))
 
 
 def _drive_found(name: str = "kirocrew-drive-abc"):

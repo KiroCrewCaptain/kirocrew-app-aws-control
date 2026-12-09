@@ -21,7 +21,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable
 
 from aiohttp import web
 
-from .._host import aws_consent
+from .. import _host
 from .. import accounts as accounts_mod
 from .. import storage as storage_mod
 from .._host import is_app_enabled
@@ -514,13 +514,15 @@ def _guarded(handler: Handler) -> Handler:
             # denial as ``aws-control.access`` too; this row keeps the path.
             await _audit("access", request.path, "denied", error="non-owner caller")
             return denied
-        try:
-            return await handler(request)
-        except PermissionError as exc:
-            refused = _refused_by_gateway(exc)
-            if refused is None:
-                raise
-            return refused
+        # The consent tickets this request's checks obtain serve this request alone.
+        with _host.consent_scope():
+            try:
+                return await handler(request)
+            except PermissionError as exc:
+                refused = _refused_by_gateway(exc)
+                if refused is None:
+                    raise
+                return refused
 
     return _wrapped
 
@@ -595,7 +597,7 @@ async def _resolve_target(account: str) -> tuple[str, str, str] | web.Response:
     executing against whatever the profile now points at.
 
     ``use_cache=False`` is the whole point of the probe here and is NOT a cost
-    oversight. :func:`aws_consent.probe_identity` memoises per
+    oversight. The gateway's probe (``ctx.aws_cli.probe_identity``) memoises per
     ``(profile, region)`` for 30 seconds, which is right for the consent and
     voice paths that ask "who would bill this" repeatedly. It is wrong for an
     authorization decision: a cached answer of account A, honoured for a full
@@ -624,7 +626,7 @@ async def _resolve_target(account: str) -> tuple[str, str, str] | web.Response:
             "account_unavailable",
         )
     profile, region = resolved
-    identity = await aws_consent.probe_identity(profile, region, use_cache=False)
+    identity = await _host.probe_identity(profile, region, refresh=True)
     if not identity.ok or identity.account != account:
         return _conflict(
             "this connection no longer points at the requested account — "
@@ -635,9 +637,14 @@ async def _resolve_target(account: str) -> tuple[str, str, str] | web.Response:
 
 
 async def _consent(service: str, profile: str, region: str) -> web.Response | None:
-    """The consent gate every AWS-reaching handler runs first."""
-    allowed = await aws_consent.refuse_and_log(service, profile=profile, region=region)
-    if not allowed:
+    """The consent gate every AWS-reaching handler runs first.
+
+    The gateway's (``ctx.aws_cli.authorize``): the operator's recorded grant for this
+    profile and region and a live check of the account it resolves to. A refusal is
+    logged and audited there; the ticket it issues is kept for this request's paid
+    calls, which the gateway refuses without one.
+    """
+    if await _host.authorize(service, profile, region) is None:
         return web.json_response(
             {
                 "error": "this paid service is not confirmed for the account in use",

@@ -15,6 +15,7 @@ import json
 import tarfile
 from pathlib import Path
 from unittest import mock
+from unittest.mock import AsyncMock
 
 import pytest
 from aws_control_backup_helpers import (
@@ -24,6 +25,10 @@ from aws_control_backup_helpers import (
 )
 
 from backend import backup
+from kiro_crew import aws_consent
+
+#: The gateway's own consent check, as it stands before any test replaces it.
+_GATEWAY_CONSENT = aws_consent.refuse_and_log
 
 
 def _tar_gz(payload: bytes = b"restored") -> bytes:
@@ -73,6 +78,10 @@ class TestRecordedVersionRecovery:
             ),
         )
         _floor_monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda name: True)
+        # The gateway's consent check says yes; its ticket names the grant's account.
+        _floor_monkeypatch.setattr(
+            "kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=True)
+        )
         _floor_monkeypatch.setattr(
             "kiro_crew.aws_consent.read_grant",
             lambda service: mock.Mock(profile="p", region="us-west-2", account=ACCOUNT),
@@ -236,11 +245,14 @@ class TestRecordedVersionRecovery:
         # S3 for a different credential source while it is in flight. The route's
         # pre-flight ran before that decision existed, so it cannot speak for it, and
         # the grant's profile and region are checked against the same snapshot its
-        # account is.
+        # account is: by the gateway's own consent check, which runs here unstubbed.
         key = self._recorded(RECOVERED_FINGERPRINT, "v-ours")
-        with mock.patch(
-            "kiro_crew.aws_consent.read_grant",
-            return_value=mock.Mock(profile="other", region="us-west-2", account=ACCOUNT),
+        with (
+            mock.patch("kiro_crew.aws_consent.refuse_and_log", _GATEWAY_CONSENT),
+            mock.patch(
+                "kiro_crew.aws_consent.read_grant",
+                return_value=mock.Mock(profile="other", region="us-west-2", account=ACCOUNT),
+            ),
         ):
             exc, asked = self._download(
                 key, current=b"somebody elses archive", by_version=RECOVERED_BYTES
@@ -282,8 +294,9 @@ class TestRecordedVersionRecovery:
     def test_the_recovery_does_not_run_when_the_grant_names_another_account(self):
         # The live connection can point at the right account while the RECORDED grant
         # belongs to a different one configured under the same profile name. That is a
-        # separate question from whether any S3 consent exists, which is why the grant
-        # is read and compared rather than trusted because `is_granted` said yes.
+        # separate question from whether any S3 consent exists, which is why the account
+        # the gateway's ticket names is compared rather than trusted because consent
+        # said yes.
         key = self._recorded(RECOVERED_FINGERPRINT, "v-ours")
         with mock.patch(
             "kiro_crew.aws_consent.read_grant",
@@ -297,9 +310,11 @@ class TestRecordedVersionRecovery:
 
     def test_the_grant_is_read_exactly_once_for_the_whole_check(self):
         # The two-snapshot race, pinned. Profile, region and account are all checked
-        # against ONE read: grant reads are unlocked while writes take the consent
+        # against ONE record: grant reads are unlocked while writes take the consent
         # lock, so a second read can return a different record and let each half of the
-        # check pass against a different one, turning a refusal into an allow.
+        # check pass against a different one, turning a refusal into an allow. The gate
+        # asks the gateway once, and the account it compares is the one that decision
+        # named.
         key = self._recorded(RECOVERED_FINGERPRINT, "v-ours")
         reads = []
 

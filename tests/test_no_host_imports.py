@@ -2,8 +2,8 @@
 
 The gateway's public surface for an app is the ``AppContext`` its hooks get and the
 structural route records the registry accepts. AWS Control also calls gateway
-functions no App Kit seam provides yet (the AWS CLI chokepoint, the paid-service
-consent gate, the profile registry, the snapshot engine, the conversation export's
+functions no App Kit seam provides yet (the AWS CLI chokepoint, the profile
+registry's region helpers, the snapshot engine, the conversation export's
 log redaction, the sandbox's mask answers, the security event log's internal-read
 audit; PORTING.md lists each). Those are resolved from the running gateway in
 ``backend/_host.py`` alone, by name through ``importlib``, each with a refusing
@@ -28,7 +28,6 @@ _SHIM = "_host.py"
 #: module -> names. Each row is a gap PORTING.md names with the seam it needs.
 PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew": (
-        "aws_consent",
         "hooks",
         "platform_compat",
         "snapshot",
