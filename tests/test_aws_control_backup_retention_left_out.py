@@ -13,7 +13,9 @@ each kind of test fakes, and no test reaches a network, a profile or a bucket.
 
 from __future__ import annotations
 
+import errno
 import json
+import logging
 
 import aws_control_backup_retention_helpers
 from aws_control_backup_retention_helpers import (
@@ -200,9 +202,78 @@ class TestTheCountReachesTheSweep:
 
         assert backup.uploaded_left_out(ACCOUNT) == {live: 3, racing: 1}
 
-    def test_a_count_that_is_not_a_count_reads_as_complete(self, state):
-        # A hand-edited document cannot make the sweep keep less: anything that is not a
-        # non-negative integer is dropped, which reads as complete and so can only keep.
+    def test_a_count_that_is_not_a_count_is_dropped(self, state):
+        # What a hand-edited count gets: the read does not raise, and anything that is
+        # not a non-negative integer is dropped, so that archive reads as complete, the
+        # same as one with no count. That is not a safe direction: an archive that left
+        # files out and reads as complete can be kept in place of an older archive that
+        # really is complete. Only this app's own writers keep the counts right.
         _left_out({"a": -1, "b": "3", "c": True, "d": 2})
 
         assert backup.uploaded_left_out(ACCOUNT) == {"d": 2}
+
+    def test_a_level_that_is_not_a_map_is_reset_and_said(self, state, caplog):
+        # The reset reads every older archive as complete, so it is logged, not silent.
+        _left_out("not a map")  # type: ignore[arg-type]
+        key = f"{backup.KIND_SUBPATHS[backup.KIND_SESSIONS]}/{INSTALL}/sessions-a.tar.gz"
+
+        with caplog.at_level(logging.WARNING):
+            backup._record_run(
+                ACCOUNT, backup.KIND_SESSIONS, key, 1, "fp", "v", tree="t", left_out=3
+            )
+
+        doc = json.loads(backup._state_path().read_text(encoding="utf-8"))
+        assert doc["accounts"][ACCOUNT][backup.UPLOAD_LEFT_OUT_STATE_KEY] == {key: 3}
+        assert "left-out counts were not a map" in caplog.text
+
+
+class TestTwoHeldUploadsKeepTheirCounts:
+    def test_a_later_held_upload_does_not_make_an_earlier_one_read_complete(
+        self, state, drive, monkeypatch
+    ):
+        # The state file cannot be written, and two sessions uploads both left files out.
+        # The second replaces the first's held run slot while the first's archive stays
+        # live and owned. Its count is held per key, so the sweep still reads it as
+        # incomplete and keeps the old archive, the last complete copy, instead of it.
+        # Once writes recover, the next write persists both counts.
+        state(1)
+        old, first, second = _sessions(drive, 3)
+        version = {_key_of(row): str(row["versionId"]) for row in drive.rows}
+        writing = {"fails": True}
+        real_write = backup.write_state
+
+        def _write(doc):
+            if writing["fails"]:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            real_write(doc)
+
+        monkeypatch.setattr(backup, "write_state", _write)
+        for key, count in ((first, 2), (second, 3)):
+            backup._record_run(
+                ACCOUNT,
+                backup.KIND_SESSIONS,
+                key,
+                10,
+                f"fp-{key}",
+                version[key],
+                tree="t",
+                left_out=count,
+            )
+        assert backup._held_runs(ACCOUNT)[backup.KIND_SESSIONS]["key"] == second
+        assert backup.uploaded_left_out(ACCOUNT) == {first: 2, second: 3}
+
+        out = _prune(drive, kind=backup.KIND_SESSIONS)
+
+        assert old not in drive.deleted_keys, "the last complete archive is kept"
+        assert drive.deleted_keys == [first]
+        assert out["kept"] == backup.RETENTION_KEPT_COMPLETE
+
+        writing["fails"] = False
+        backup.set_nightly(ACCOUNT, True)
+        doc = json.loads(backup._state_path().read_text(encoding="utf-8"))
+        assert doc["accounts"][ACCOUNT][backup.UPLOAD_LEFT_OUT_STATE_KEY] == {
+            first: 2,
+            second: 3,
+        }
+        # Persisted byte-equal, so nothing is held any more.
+        assert (backup._state_key(), ACCOUNT) not in backup._unpersisted_left_out

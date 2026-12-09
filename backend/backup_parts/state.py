@@ -9,11 +9,13 @@ state write fails.
 The overlay lives here and not beside the run recorder in the ledger. The reason is
 that :func:`_locked_state_update` merges it into EVERY successful write, so a held
 record reaches disk through the next writer of any field, not only the next run
-record. For the same reason this module owns the two facts that travel with a run
-record into the document: the monotonic conversations-retained fact, the per-archive
-left-out count, and the end of a nightly failure streak. Both entry points must apply
-them identically: a fresh record written by the ledger, and a recovered one merged by
-:func:`_merge_pending`.
+record. For the same reason this module owns the facts that travel with a run record
+into the document: the monotonic conversations-retained fact, the per-archive left-out
+count, and the end of a nightly failure streak. Both entry points must apply them
+identically: a fresh record written by the ledger, and a recovered one merged by
+:func:`_merge_pending`. The first two describe the archive in the drive rather than the
+run, so the overlay holds them per account and per key, beside the held versions, and
+never only on the one held record per kind that a later held run replaces.
 """
 
 from __future__ import annotations
@@ -98,13 +100,14 @@ SESSIONS_CONVERSATIONS_RETAINED_KEY = "sessionsConversationsRetained"
 
 
 #: The same fact carried ON the run record. It has to travel there as well, because the
-#: ACCOUNT-level key does not survive a failed state write: ``_remember_unpersisted``
-#: holds only the run record, and ``_merge_pending`` restores records, uploads and
-#: versions -- no account-level key. Held only on the account, the fact would vanish on an
-#: ``ENOSPC`` or read-only-filesystem write while the archive it protects stayed in the
-#: drive, and the only thing that could set it again is another conversation-bearing run,
-#: which a narrowed scope makes impossible. So the record carries it and
-#: :func:`_merge_pending` puts it back.
+#: ACCOUNT-level key does not survive a failed state write: a failed write hands
+#: ``_remember_unpersisted`` the run record and nothing else. Held only on the account,
+#: the fact would vanish on an ``ENOSPC`` or read-only-filesystem write while the archive
+#: it protects stayed in the drive, and the only thing that could set it again is another
+#: conversation-bearing run, which a narrowed scope makes impossible. So the record
+#: carries it to the hand-off, which holds it PER ACCOUNT
+#: (:data:`_unpersisted_conversations_retained`) rather than on the run slot a later
+#: held run replaces, and :func:`_merge_pending` puts it back.
 _RUN_CONVERSATIONS_RETAINED = "conversations_retained"
 
 
@@ -141,16 +144,43 @@ UPLOAD_LEFT_OUT_STATE_KEY = "upload_left_out"
 def _record_left_out(entry: dict[str, Any], key: str, left_out: int) -> None:
     """Record that the sessions archive at *key* left *left_out* entries out.
 
-    The ONE writer, used by both entry points a run record has into the document (the
-    ledger's own write and :func:`_merge_pending`), so a run whose state write failed
-    still reaches the sweep with its count.
+    The ONE writer into the document, used by both entry points a count has into it
+    (the ledger's own write and :func:`_merge_pending`, from the held per-key map), so
+    an upload whose state write failed still reaches the sweep with its count.
+
+    A level that is not a map is replaced, and said out loud: every count it held is
+    gone, so every older sessions archive now reads as complete.
     """
     recorded = entry.setdefault(UPLOAD_LEFT_OUT_STATE_KEY, {})
     if not isinstance(recorded, dict):
+        logger.warning(
+            "aws-control retention: the recorded left-out counts were not a map and are "
+            "reset; every older sessions archive now reads as complete, so a sweep may "
+            "keep one that left files out in place of the last one that left nothing out"
+        )
         recorded = entry[UPLOAD_LEFT_OUT_STATE_KEY] = {}
+    _put_left_out(recorded, key, left_out, "the state document")
+
+
+def _put_left_out(recorded: dict[str, int], key: str, left_out: int, where: str) -> None:
+    """Set *key*'s count in *recorded* as its newest entry, bounded at the versions' cap.
+
+    Shared by the document and the held map, so both drop the oldest first and both say
+    so: a dropped count reads as complete, which can make a sweep keep the wrong archive.
+    """
     recorded.pop(key, None)
     recorded[key] = left_out
-    for stale in list(recorded)[: max(0, len(recorded) - MAX_RECORDED_VERSIONS)]:
+    overflow = max(0, len(recorded) - MAX_RECORDED_VERSIONS)
+    if overflow:
+        logger.warning(
+            "aws-control retention: dropping %d oldest left-out count(s) past "
+            "MAX_RECORDED_VERSIONS=%d from %s; the sessions archives behind them now read "
+            "as complete",
+            overflow,
+            MAX_RECORDED_VERSIONS,
+            where,
+        )
+    for stale in list(recorded)[:overflow]:
         recorded.pop(stale, None)
 
 
@@ -520,6 +550,7 @@ def _locked_state_update(mutate, on_in_lock_failure=None) -> Any:
             # maps are bounded differently and the loop above can only reach a
             # version whose fingerprint counterpart is still held.
             _release_persisted_versions(state)
+            _release_persisted_facts(state)
     return result
 
 
@@ -638,6 +669,26 @@ _unpersisted_uploads: dict[tuple[str, str], dict[str, str]] = {}
 _unpersisted_versions: dict[tuple[str, str], dict[str, str]] = {}
 
 
+#: Key -> the left-out count of a held sessions upload: the count half of the two maps
+#: above, held PER KEY as the versions are. Never on the run record alone, because a
+#: later held run of the same kind REPLACES :data:`_unpersisted_runs`'s one slot while
+#: the archive the replaced record uploaded stays live and owned through the version
+#: map. Read through the slot only, that archive would carry no count, read as
+#: complete, and be kept by the sweep in place of the last archive that really is.
+#: Bounded at :data:`MAX_RECORDED_VERSIONS`, as the held versions are.
+_unpersisted_left_out: dict[tuple[str, str], dict[str, int]] = {}
+
+
+#: The ``(state file, account)`` pairs this process holds a conversation-bearing upload
+#: for: the held half of :data:`SESSIONS_CONVERSATIONS_RETAINED_KEY`. Per account and
+#: never on the run slot alone, for the same reason as the counts: a later held run that
+#: carried no conversations replaces the slot, and the fact must not go with it while
+#: the archive it protects is still in the drive. Only ever ADDED to by
+#: :func:`_remember_unpersisted`; an entry goes once a written document carries the
+#: account's fact (:func:`_release_persisted_facts`).
+_unpersisted_conversations_retained: set[tuple[str, str]] = set()
+
+
 _unpersisted_lock = threading.Lock()
 
 
@@ -743,22 +794,28 @@ def _merge_pending(state: dict[str, Any]) -> tuple[list, dict]:
             if key[0] == path
         }
         versions = {key: dict(ids) for key, ids in _unpersisted_versions.items() if key[0] == path}
+        held_left_out = {
+            key: dict(counts) for key, counts in _unpersisted_left_out.items() if key[0] == path
+        }
+        retained = [
+            acct for state_path, acct in _unpersisted_conversations_retained if state_path == path
+        ]
+    # The two facts a held upload carries about the archive it put in the drive come from
+    # the held per-account and per-key state, never from `pending`: a later held run of
+    # the same kind replaced the earlier one's slot, and the earlier archive is still in
+    # the drive. Both are restored unconditionally, outside any `_run_is_newer` gate,
+    # because they describe the drive's contents and a record losing the slot does not
+    # un-upload its archive. Dropping either is how a sweep erases the only copy -- of
+    # the conversations, or of the files a later run left out -- on exactly the ENOSPC
+    # or read-only write this recovery exists for.
+    for account in retained:
+        _set_conversations_retained(_account_state(state, account))
+    for (_, account), counts in held_left_out.items():
+        entry = _account_state(state, account)
+        for name, count in counts.items():
+            _record_left_out(entry, name, count)
     for account, kind, record in pending:
         entry = _account_state(state, account)
-        # Restored BEFORE the `_run_is_newer` gate and deliberately outside it, because
-        # this fact is MONOTONIC while a run record is not. A record this document has
-        # already superseded is still evidence that a conversation-bearing archive
-        # reached the drive, and that archive does not un-exist because a later run's
-        # record won the slot. Gating it would let the recovery path silently drop the
-        # one fact that stops a later sweep erasing the only copy -- which is exactly
-        # the hole a state write failing with ENOSPC opens.
-        if record.get(_RUN_CONVERSATIONS_RETAINED) is True:
-            _set_conversations_retained(entry)
-        # Outside the gate for the same reason: the count describes an archive that
-        # reached the drive, whichever record holds the run slot.
-        left_out = _run_left_out(record)
-        if left_out is not None:
-            _record_left_out(entry, record["key"], left_out)
         runs = entry.setdefault("runs", {})
         if not isinstance(runs, dict):
             runs = entry["runs"] = {}
@@ -829,6 +886,40 @@ def _release_persisted_versions(state: dict[str, Any]) -> None:
             _unpersisted_versions.pop(map_key, None)
 
 
+def _release_persisted_facts(state: dict[str, Any]) -> None:
+    """Drop held left-out counts and conversations facts the written state carries.
+
+    The proof :func:`_release_persisted_versions` uses, and called beside it with
+    :data:`_unpersisted_lock` held, after ``write_state``: a held count goes only when
+    the document just written holds the same integer under its key, and a held
+    conversations fact only when that document's account carries the fact as ``True``.
+    Anything else stays held, and :func:`_merge_pending` writes it again with the next
+    update. Read defensively, for the reason given there.
+    """
+    path = _state_key()
+    accounts = state.get("accounts")
+    if not isinstance(accounts, dict):
+        return
+    for map_key in [key for key in _unpersisted_left_out if key[0] == path]:
+        entry = accounts.get(map_key[1])
+        persisted = entry.get(UPLOAD_LEFT_OUT_STATE_KEY) if isinstance(entry, dict) else None
+        if not isinstance(persisted, dict):
+            continue
+        held = _unpersisted_left_out[map_key]
+        for name in [
+            n
+            for n, count in held.items()
+            if type(persisted.get(n)) is int and persisted[n] == count
+        ]:
+            held.pop(name, None)
+        if not held:
+            _unpersisted_left_out.pop(map_key, None)
+    for map_key in [key for key in _unpersisted_conversations_retained if key[0] == path]:
+        entry = accounts.get(map_key[1])
+        if isinstance(entry, dict) and entry.get(SESSIONS_CONVERSATIONS_RETAINED_KEY) is True:
+            _unpersisted_conversations_retained.discard(map_key)
+
+
 def _state_key() -> str:
     """The state-file element of a :data:`_unpersisted_runs` key, without raising.
 
@@ -891,6 +982,19 @@ def _remember_unpersisted(account: str, kind: str, record: dict[str, Any]) -> No
             )
         for stale in list(versions)[:held_overflow]:
             versions.pop(stale, None)
+        # The facts this record carries about the archive it uploaded, held where a later
+        # run cannot replace them: per key for the count, per account for the
+        # conversations, which is only ever set here. See the two maps' notes.
+        left_out = _run_left_out(record)
+        if left_out is not None:
+            _put_left_out(
+                _unpersisted_left_out.setdefault((path, account), {}),
+                record["key"],
+                left_out,
+                "the recovery map",
+            )
+        if record.get(_RUN_CONVERSATIONS_RETAINED) is True:
+            _unpersisted_conversations_retained.add((path, account))
 
 
 def _forget_unpersisted(account: str, kind: str, persisted: dict[str, Any]) -> None:
@@ -956,6 +1060,12 @@ def a_retained_archive_carries_conversations(account: str) -> bool:
     key was already a live candidate under ``keep=1`` while the fact that protects it was
     still invisible here. Same overlay, same lock, one snapshot.
 
+    The held half is the per-account :data:`_unpersisted_conversations_retained`, never
+    the held run records themselves. A later held run of the same kind replaces the
+    record that carried the fact, while the version map keeps the earlier archive a live,
+    owned candidate, so a read off the records would lose the fact exactly while its
+    archive is still exposed.
+
     This closes the IN-PROCESS half only. A run held unpersisted by ANOTHER process is
     not visible to this map, and no reader of it can be -- see the retention spec for
     that residue and what bounds it.
@@ -964,12 +1074,7 @@ def a_retained_archive_carries_conversations(account: str) -> bool:
         return True
     path = _state_key()
     with _unpersisted_lock:
-        return any(
-            state_path == path
-            and acct == account
-            and record.get(_RUN_CONVERSATIONS_RETAINED) is True
-            for (state_path, acct, _kind), record in _unpersisted_runs.items()
-        )
+        return (path, account) in _unpersisted_conversations_retained
 
 
 def _account_view_checked(account: str) -> tuple[dict[str, Any], bool]:

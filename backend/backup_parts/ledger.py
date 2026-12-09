@@ -27,11 +27,11 @@ from .state import (
     _merge_uploads,
     _record_left_out,
     _remember_unpersisted,
-    _run_left_out,
     _run_lock,
     _set_conversations_retained,
     _state_key,
     _StateUnreadable,
+    _unpersisted_left_out,
     _unpersisted_lock,
     _unpersisted_runs,
     _unpersisted_uploads,
@@ -162,9 +162,12 @@ def uploaded_left_out(account: str) -> dict[str, int]:
     complete archive (see :data:`UPLOAD_LEFT_OUT_STATE_KEY`). A value that is not a
     non-negative integer is dropped, and so reads the same way.
 
-    Merges this process's held run records, as :func:`uploaded_versions` does: the
-    sweep reads its candidates through that overlay, so a run whose state write failed
-    must reach it with its count, or the archive it uploaded would read as complete.
+    Merges this process's held counts, as :func:`uploaded_versions` merges the held
+    versions: the sweep reads its candidates through that overlay, so an upload whose
+    state write failed must reach it with its count, or its archive would read as
+    complete. Held per key (:data:`_unpersisted_left_out`), never off the held run
+    records, because a later held run replaces the record while the version map keeps
+    the earlier archive a candidate.
     """
     stored = _account_view(account).get(UPLOAD_LEFT_OUT_STATE_KEY)
     counts: dict[str, int] = {}
@@ -179,12 +182,7 @@ def uploaded_left_out(account: str) -> dict[str, int]:
         }
     path = _state_key()
     with _unpersisted_lock:
-        for (state_path, acct, _kind), record in _unpersisted_runs.items():
-            if state_path != path or acct != account:
-                continue
-            left_out = _run_left_out(record)
-            if left_out is not None:
-                counts[record["key"]] = left_out
+        counts.update(_unpersisted_left_out.get((path, account), {}))
     return counts
 
 
