@@ -3,9 +3,9 @@
 A label this install publishes to the drive, a label read back from another install,
 and a recorded nightly failure message the status route serves all pass through
 :func:`_redact_egress`. There is one copy, because a second copy of the sequence is how
-one caller gains a redactor the other never gets. A log line or audit field the retention sweep writes from an
-exception passes through :func:`_redact_log_text`, the same sequence with a
-placeholder in place of a raise.
+one caller gains a redactor the other never gets. A log line or audit field the
+retention sweep writes from an exception passes through :func:`_redact_log_text`, the
+same sequence with a placeholder in place of a raise.
 """
 
 from __future__ import annotations

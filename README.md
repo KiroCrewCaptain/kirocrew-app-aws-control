@@ -141,9 +141,10 @@ costs**.
 4. **Backup**: choose **Back up now** for a **Memory & workspace** snapshot of Kiro
    Crew in the drive, or turn on the daily one. The **Sessions archive** (your
    conversations, with passwords and keys taken out, as in the snapshot) is a
-   separate switch that stays off until you turn it on. **Restore** downloads a
-   backup to a staging folder on this computer and shows where; your current data is
-   never replaced.
+   separate switch that stays off until you turn it on. It holds text only: pictures
+   you shared in a chat are left out and counted, and the newest older archive that
+   still has them is never cleaned up. **Restore** downloads a backup to a staging
+   folder on this computer and shows where; your current data is never replaced.
 5. **Share links**: see every live link. **Remove from list** only forgets it here;
    the link keeps working until it expires.
 6. **Accounts & credentials** and **Usage & costs**: check the health lights, add or

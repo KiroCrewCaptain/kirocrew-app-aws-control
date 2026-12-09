@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import os
 import tarfile
 from pathlib import Path
@@ -324,6 +325,64 @@ class TestTheStagedCopyIsTheExport:
         with pytest.raises(ValueError, match="the gateway's (answer|export answer)"):
             run.call()
         _nothing_sent(run)
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"size": True},
+            {"size": -1},
+            {"size": "8"},
+            {"sha256": "abc"},
+            {"sha256": None},
+        ],
+        ids=lambda answer: "-".join(f"{k}={v}" for k, v in answer.items()),
+    )
+    def test_a_malformed_answer_still_has_the_export_it_names_removed(
+        self, run, bound_ctx, monkeypatch, answer
+    ):
+        # The answer names this run's export, so the file the gateway wrote is ours to
+        # remove even though the rest of the answer is refused.
+        seam = _OneExport(bound_ctx.data_dir, b"redacted", **answer)
+        monkeypatch.setattr(bound_ctx, "host_exports", seam)
+        with pytest.raises(ValueError, match="the gateway's export answer"):
+            run.call()
+        _nothing_sent(run)
+        assert exports_left() == []
+
+    def test_a_name_the_gateway_does_not_make_removes_nothing(self, run, bound_ctx, monkeypatch):
+        # Only a name the gateway makes for this kind is ever removed: a path outside the
+        # exports folder is left alone, and so is the export the answer did not name.
+        outside = Path(bound_ctx.data_dir) / "backup.json"
+        outside.parent.mkdir(parents=True, exist_ok=True)
+        outside.write_bytes(b"{}")
+        seam = _OneExport(bound_ctx.data_dir, b"redacted", name="../backup.json")
+        monkeypatch.setattr(bound_ctx, "host_exports", seam)
+        with pytest.raises(ValueError, match="names no snapshot export"):
+            run.call()
+        _nothing_sent(run)
+        assert outside.read_bytes() == b"{}"
+        assert exports_left() == [EXPORT_NAME]
+
+    def test_a_link_at_the_exports_folder_is_refused_and_what_it_reaches_left_alone(
+        self, run, bound_ctx, monkeypatch, tmp_path, caplog
+    ):
+        if not platform_compat.IS_POSIX:
+            pytest.skip("the O_NOFOLLOW refusal is the POSIX arm")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        exports = Path(bound_ctx.data_dir) / "exports"
+        exports.parent.mkdir(parents=True, exist_ok=True)
+        if exports.is_dir() and not exports.is_symlink():
+            exports.rmdir()
+        exports.symlink_to(elsewhere, target_is_directory=True)
+        seam = _OneExport(bound_ctx.data_dir, b"redacted")
+        monkeypatch.setattr(bound_ctx, "host_exports", seam)
+        with caplog.at_level(logging.WARNING):
+            with pytest.raises(OSError):
+                run.call()
+        _nothing_sent(run)
+        assert (elsewhere / EXPORT_NAME).read_bytes() == b"redacted"
+        assert "was left in it" in caplog.text
 
     def test_an_answer_that_is_not_a_record_is_refused(self, run, bound_ctx, monkeypatch):
         monkeypatch.setattr(

@@ -10,9 +10,10 @@ The overlay lives here and not beside the run recorder in the ledger. The reason
 that :func:`_locked_state_update` merges it into EVERY successful write, so a held
 record reaches disk through the next writer of any field, not only the next run
 record. For the same reason this module owns the two facts that travel with a run
-record into the document: the monotonic conversations-retained fact, and the end of
-a nightly failure streak. Both entry points must apply them identically: a fresh
-record written by the ledger, and a recovered one merged by :func:`_merge_pending`.
+record into the document: the monotonic conversations-retained fact, the per-archive
+left-out count, and the end of a nightly failure streak. Both entry points must apply
+them identically: a fresh record written by the ledger, and a recovered one merged by
+:func:`_merge_pending`.
 """
 
 from __future__ import annotations
@@ -120,6 +121,51 @@ def _set_conversations_retained(entry: dict[str, Any]) -> None:
     that removes archives is the sweep this fact declines.
     """
     entry[SESSIONS_CONVERSATIONS_RETAINED_KEY] = True
+
+
+#: Per account, how many entries the gateway's walk left out of each sessions archive
+#: this install uploaded: ``{key: count}``. Read by the retention sweep, which keeps the
+#: newest archive that left nothing out while every archive it would otherwise keep left
+#: something out, so the last complete copy of a file the gateway cannot carry (a chat
+#: image is not UTF-8 text) is not retired by a run that left it out.
+#:
+#: A key with no entry reads as COMPLETE, and that is the record's meaning rather than
+#: a default: every sessions archive uploaded before this count existed was built by the
+#: app's own walk, which carried every regular file whatever its bytes. An entry ends
+#: with its archive, when a sweep's listing proves the archive gone
+#: (``retention._prune_recorded_versions``, beside the version records), and
+#: :data:`MAX_RECORDED_VERSIONS` is only the backstop, dropping the oldest first.
+UPLOAD_LEFT_OUT_STATE_KEY = "upload_left_out"
+
+
+def _record_left_out(entry: dict[str, Any], key: str, left_out: int) -> None:
+    """Record that the sessions archive at *key* left *left_out* entries out.
+
+    The ONE writer, used by both entry points a run record has into the document (the
+    ledger's own write and :func:`_merge_pending`), so a run whose state write failed
+    still reaches the sweep with its count.
+    """
+    recorded = entry.setdefault(UPLOAD_LEFT_OUT_STATE_KEY, {})
+    if not isinstance(recorded, dict):
+        recorded = entry[UPLOAD_LEFT_OUT_STATE_KEY] = {}
+    recorded.pop(key, None)
+    recorded[key] = left_out
+    for stale in list(recorded)[: max(0, len(recorded) - MAX_RECORDED_VERSIONS)]:
+        recorded.pop(stale, None)
+
+
+def _run_left_out(record: dict[str, Any]) -> Optional[int]:
+    """The left-out count *record* carries for the archive it uploaded, or ``None``.
+
+    ``None`` for a skip (it uploaded nothing), a snapshot run, a record written before
+    the count existed, and any value that is not a non-negative integer.
+    """
+    left_out = record.get("left_out")
+    if record.get("uploaded") is not True or not isinstance(record.get("key"), str):
+        return None
+    if not isinstance(left_out, int) or isinstance(left_out, bool) or left_out < 0:
+        return None
+    return left_out
 
 
 def _state_path() -> Path:
@@ -708,6 +754,11 @@ def _merge_pending(state: dict[str, Any]) -> tuple[list, dict]:
         # the hole a state write failing with ENOSPC opens.
         if record.get(_RUN_CONVERSATIONS_RETAINED) is True:
             _set_conversations_retained(entry)
+        # Outside the gate for the same reason: the count describes an archive that
+        # reached the drive, whichever record holds the run slot.
+        left_out = _run_left_out(record)
+        if left_out is not None:
+            _record_left_out(entry, record["key"], left_out)
         runs = entry.setdefault("runs", {})
         if not isinstance(runs, dict):
             runs = entry["runs"] = {}

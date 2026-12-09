@@ -485,6 +485,21 @@ def run_sessions_backup(
             # well: a present-but-empty allowlisted table is carried so a restore sees
             # the real schema, which is a `conversations/` root with zero rows.
             carried = _sessions_carried(answer, archive_fd)
+            # Said on every run that left something out, whether it then uploads or
+            # finds the trees unchanged, and recorded on both records below: a file the
+            # gateway cannot carry (a chat image is not UTF-8 text) must not leave the
+            # backup with nothing saying so. The count is all the gateway answers, and
+            # all this line carries.
+            if carried.left_out:
+                logger.warning(
+                    "aws-control: the sessions archive for %s leaves out %d entries the "
+                    "gateway could not carry (a link, a hard link, a FIFO, a file over its "
+                    "size limit or not UTF-8 text such as a chat image, a name it would "
+                    "redact, or a folder it could not read); the run record's left_out "
+                    "says how many",
+                    account,
+                    carried.left_out,
+                )
             # The descriptor was taken on the archive this run staged and every later
             # step reads it, so the size, the tree digest, the body digest and the
             # uploaded bytes all describe one object reached without re-resolving the
@@ -507,6 +522,7 @@ def run_sessions_backup(
                     layer_b=(carried.cli_files > 0 or carried.conversation_members > 0),
                     conversations_skipped=carried.conversations_skipped,
                     layer_b_scope=layer_b_scope,
+                    left_out=carried.left_out,
                 )
                 if record is not None:
                     logger.info(
@@ -680,6 +696,7 @@ def run_sessions_backup(
                 layer_b=(carried.cli_files > 0 or carried.conversation_members > 0),
                 conversations_skipped=carried.conversations_skipped,
                 layer_b_scope=layer_b_scope,
+                left_out=carried.left_out,
                 # Records that THIS archive carries a `conversations/` root, so a later run
                 # that carries none knows an older archive is the only copy. Keyed on
                 # MEMBERS rather than rows, because a present-but-empty allowlisted table is
@@ -755,6 +772,12 @@ def run_sessions_backup(
             # qualifying cases -- same reason the `skipped` suppression is a predicate: a
             # second list to keep in sync is a place to forget one, and the cost of
             # forgetting here is a permanent delete.
+            #
+            # Files the gateway's walk LEFT OUT are deliberately not a third condition.
+            # Some are left out of every run (a chat image is not UTF-8 text), so a
+            # decline on them would stop retention for good. The sweep itself keeps the
+            # newest archive that left nothing out instead, one past the count
+            # (`retention._newest_complete_archive`).
             decline = carried.conversations_skipped
             if not decline and carried.conversation_members == 0:
                 if a_retained_archive_carries_conversations(account):
@@ -781,6 +804,7 @@ def run_sessions_backup(
                     "unrecorded": 0,
                     "unrecordedBytes": 0,
                     "skipped": "",
+                    "kept": "",
                 }
                 _audit_retention(
                     account,
@@ -1227,6 +1251,7 @@ if _typing.TYPE_CHECKING:
         NamedTuple,
         _copy_fd,
         _export_fields,
+        _export_name,
         _open_pinned_archive_fd,
         _SessionsCarried,
         _sha256_at,
@@ -1304,6 +1329,7 @@ if _typing.TYPE_CHECKING:
         remembered_archives,
         retention_owned_keys,
         uploaded_keys,
+        uploaded_left_out,
         uploaded_objects,
         uploaded_versions,
     )
@@ -1346,6 +1372,7 @@ if _typing.TYPE_CHECKING:
         _RETENTION_GATE,
         RETENTION_KEEP_MIN,
         RETENTION_KEEP_STATE_KEY,
+        RETENTION_KEPT_COMPLETE,
         RETENTION_LAST_SWEEP_STATE_KEY,
         RETENTION_UNCLAIMED_STATE_KEY,
         RETENTION_UNRECORDED_STATE_KEY,
@@ -1355,6 +1382,7 @@ if _typing.TYPE_CHECKING:
         _current_version_is_ours,
         _delete_under_the_retention_gate,
         _filed_by_the_gate,
+        _newest_complete_archive,
         _newest_first,
         _prune_recorded_versions,
         _record_unclaimed,
@@ -1379,6 +1407,7 @@ if _typing.TYPE_CHECKING:
         NIGHTLY_NO_KEY_STATE_KEY,
         SESSIONS_CONVERSATIONS_RETAINED_KEY,
         STATE_DIR_LEAF,
+        UPLOAD_LEFT_OUT_STATE_KEY,
         Optional,
         _account_state,
         _account_view,
@@ -1392,9 +1421,11 @@ if _typing.TYPE_CHECKING:
         _merge_uploads,
         _read_state_checked,
         _read_state_for_update,
+        _record_left_out,
         _release_persisted_versions,
         _remember_unpersisted,
         _run_is_newer,
+        _run_left_out,
         _run_lock,
         _set_conversations_retained,
         _state_key,

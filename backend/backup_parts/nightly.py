@@ -266,8 +266,9 @@ def record_nightly_failure(
     :func:`_backoff_withholds` and :func:`_a_day_since_last_run` take.
 
     SCHEDULED callers only: an owner pressing the button is present, sees the
-    failure, and chooses whether to try again, so recording their attempt here would let a person retrying by hand push
-    out the unattended schedule they are retrying on behalf of. What the owner path
+    failure, and chooses whether to try again, so recording their attempt here would
+    let a person retrying by hand push out the unattended schedule they are retrying
+    on behalf of. What the owner path
     does reach is the CLEAR, inside :func:`_record_run_locked` -- a success counts
     from anywhere, a failure only counts where nobody was watching.
 
@@ -297,11 +298,11 @@ def record_nightly_failure(
         # ``str(exc)`` from whatever failed, which can carry a path, an AWS CLI message
         # or a file name out of an archive, none of them made credential-free for this
         # (a refused gateway export says only its code). So this takes the same
-        # pipeline a foreign-authored label takes, at a diagnostic's bound. Control characters go first (they survive
-        # the scrub), the scrub runs before the bound (truncating first can cut a
-        # credential mid-token and leave a partial secret the redactor cannot match), and a
-        # non-string or unrenderable message, or one the scrub cannot run over, stores
-        # empty rather than raising.
+        # pipeline a foreign-authored label takes, at a diagnostic's bound. Control
+        # characters go first (they survive the scrub), the scrub runs before the bound
+        # (truncating first can cut a credential mid-token and leave a partial secret the
+        # redactor cannot match), and a non-string or unrenderable message, or one the
+        # scrub cannot run over, stores empty rather than raising.
         "error": sanitize_label(error, limit=FAILURE_ERROR_MAX_CHARS),
     }
 

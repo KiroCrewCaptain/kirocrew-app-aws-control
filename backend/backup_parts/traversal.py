@@ -55,9 +55,9 @@ def kind_unavailable_reason(kind: str) -> str | None:
     sessions export refuses there as well, so that fail-close stays. What was
     missing is a way to ASK before starting: the kind was registered and offered
     identically everywhere, so on Windows the owner pressed a button and got a
-    ``RuntimeError`` back as a failed run record. A capability question deserves an answer before the work, not an
-    exception after it, so the same condition is readable up front here and the
-    route layer turns it into a stated refusal.
+    ``RuntimeError`` back as a failed run record. A capability question deserves an
+    answer before the work, not an exception after it, so the same condition is
+    readable up front here and the route layer turns it into a stated refusal.
 
     Returns the prose reason so every surface quotes ONE explanation. Callers
     must treat a non-``None`` result as "offer this as unavailable", not as an
