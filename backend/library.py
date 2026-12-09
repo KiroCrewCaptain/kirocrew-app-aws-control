@@ -35,7 +35,7 @@ from typing import Any, Callable, Collection
 
 from . import storage
 from ._host import app_data_dir
-from ._host import ArtifactValidationError, _validate_slug, get_default_store
+from ._host import artifact_library
 from ._host import atomic_write
 from ._host import AWSError
 from ._host import file_lock, open_lock_file
@@ -48,18 +48,14 @@ APP_NAME = "aws-control"
 def valid_slug(slug: str) -> bool:
     """Whether ``slug`` has a shape the artifact store could have produced.
 
-    Checked against the store's OWN validator rather than a second copy of the
-    pattern: removal turns the slug into an object prefix, and a local copy that
-    drifted from ``artifacts._SLUG_RE`` would let a caller address a prefix the
-    store can never have written. Shape only, never existence -- a cloud copy
-    whose local artifact was deleted is precisely the thing that must stay
-    removable.
+    Checked by the gateway with the store's OWN validator
+    (``ctx.artifact_library.is_slug``) rather than a second copy of the pattern:
+    removal turns the slug into an object prefix, and a local copy that drifted
+    from the store's would let a caller address a prefix the store can never have
+    written. Shape only, never existence -- a cloud copy whose local artifact was
+    deleted is precisely the thing that must stay removable.
     """
-    try:
-        _validate_slug(slug)
-    except ArtifactValidationError:
-        return False
-    return True
+    return bool(artifact_library().is_slug(slug))
 
 
 #: Artifact kind → pushed file extension (content is text for all of these).
@@ -238,17 +234,19 @@ def list_pushable(account: str) -> list[dict[str, Any]]:
         # the Library list/push routes.
         ledger = {}
     rows: list[dict[str, Any]] = []
-    for artifact in get_default_store().list():
-        pushed = ledger.get(artifact.slug) or {}
+    # The gateway's read-only listing (``ctx.artifact_library``): each artifact's
+    # record without its content, camelCase keys.
+    for artifact in artifact_library().list():
+        pushed = ledger.get(artifact["slug"]) or {}
         if not isinstance(pushed, dict):
             pushed = {}
         rows.append(
             {
-                "slug": artifact.slug,
-                "name": _clean(artifact.name),
-                "kind": artifact.kind,
-                "version": artifact.version,
-                "updatedAt": artifact.updated_at,
+                "slug": artifact["slug"],
+                "name": _clean(artifact["name"]),
+                "kind": artifact["kind"],
+                "version": artifact["version"],
+                "updatedAt": artifact["updatedAt"],
                 "pushedVersion": pushed.get("version"),
                 "pushedAt": pushed.get("pushedAt"),
             }
@@ -265,12 +263,13 @@ def push_artifact(
     Image artifacts are excluded in this PR (binary asset plumbing); the
     caller surfaces the refusal as a plain message, not an error wall.
     """
-    store = get_default_store()
-    artifact = store.get(slug)  # raises ArtifactNotFoundError for an unknown slug
-    ext = _KIND_EXT.get(artifact.kind)
+    # The current version's record and content, read by the gateway; raises
+    # ArtifactNotFoundError for an unknown slug.
+    artifact = artifact_library().read(slug)
+    ext = _KIND_EXT.get(artifact["kind"])
     if ext is None:
-        raise ValueError(f"artifact kind {artifact.kind!r} is not pushable yet")
-    content = artifact.content or ""
+        raise ValueError(f"artifact kind {artifact['kind']!r} is not pushable yet")
+    content = artifact["content"] or ""
 
     # Same discipline deploy-web applies before ITS artifact uploads: a
     # credential-bearing artifact is hard-blocked (the drive is private, but
@@ -300,16 +299,16 @@ def push_artifact(
         return scrub_outbound(text).text
 
     meta = {
-        "slug": artifact.slug,
-        "name": _clean(artifact.name),
-        "kind": artifact.kind,
-        "version": artifact.version,
-        "description": _clean(artifact.description),
-        "tags": [_clean(t) for t in (artifact.tags or [])],
+        "slug": artifact["slug"],
+        "name": _clean(artifact["name"]),
+        "kind": artifact["kind"],
+        "version": artifact["version"],
+        "description": _clean(artifact["description"]),
+        "tags": [_clean(t) for t in (artifact["tags"] or [])],
         "pushedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
     }
     with tempfile.TemporaryDirectory(prefix="kc-library-") as tmp:
-        content_path = Path(tmp) / f"v{artifact.version}{ext}"
+        content_path = Path(tmp) / f"v{artifact['version']}{ext}"
         content_path.write_text(content, encoding="utf-8")
         meta_path = Path(tmp) / "meta.json"
         meta_path.write_text(json.dumps(meta, indent=1), encoding="utf-8")
@@ -318,7 +317,7 @@ def push_artifact(
             region,
             bucket,
             "library",
-            f"{slug}/v{artifact.version}{ext}",
+            f"{slug}/v{artifact['version']}{ext}",
             str(content_path),
             account=account,
         )
@@ -337,8 +336,8 @@ def push_artifact(
     # snapshot, and the later atomic write would silently drop the earlier
     # record. Removal and reconcile write through the same helper.
     entry = {
-        "version": artifact.version,
-        "kind": artifact.kind,
+        "version": artifact["version"],
+        "kind": artifact["kind"],
     }
 
     def _record(slugs: dict[str, Any]) -> bool:

@@ -321,6 +321,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PREVIEW_REDACT_LOOKAHEAD,
         _PREVIEW_TRIM_SEARCH,
         _PUBLISH_PROVIDER_ID,
+        _REFUSALS,
         _USAGE_TTL_SECS,
         APP_NAME,
         _account_target,
@@ -347,6 +348,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _not_found,
         _publish_gate,
         _reauthorize_in_lock,
+        _refused_by_gateway,
         _resolve_target,
         _response_code,
         _safe_error,
@@ -383,7 +385,6 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from ._host import get_sdk as get_job_sdk  # noqa: F401
     from ._host import is_app_enabled  # noqa: F401
     from ._host import body_int  # noqa: F401
-    from ._host import profiles as deploy_profiles  # noqa: F401
     from ._host import AWSError  # noqa: F401
     from ._host import LoopBoundLock  # noqa: F401
     from ._host import publish_denied_reason  # noqa: F401

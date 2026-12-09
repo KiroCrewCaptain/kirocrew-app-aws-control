@@ -1,5 +1,9 @@
 """AWS Control's profile surface: discovering, registering and unregistering local profiles, and
 the billable bootstrap that re-checks authorization inside its lock.
+
+The registry is read and edited through the gateway's ``ctx.aws_profiles``: the bound
+context carries the host's real seam, so a patch of ``kiro_crew.deploy.profiles`` or of
+``kiro_crew.aws_consent`` reaches the functions that seam calls.
 """
 
 from __future__ import annotations
@@ -17,8 +21,11 @@ from aws_control_app_helpers import (  # noqa: F401 -- fixtures are used by name
     _registered,
     _request,
 )
+from harness import host_data_granted
 
 from backend import routes as routes_mod
+from kiro_crew import aws_consent
+from kiro_crew.deploy import profiles as deploy_profiles
 
 
 def _denial(audit: mock.Mock, error: str) -> str:
@@ -60,12 +67,12 @@ class TestProfileDiscovery:
             p1,
             p2,
             mock.patch.object(
-                routes_mod.deploy_profiles,
+                deploy_profiles,
                 "discover_aws_profiles",
                 return_value=["alpha", "beta", "gamma"],
             ),
             mock.patch.object(
-                routes_mod.deploy_profiles,
+                deploy_profiles,
                 "load_registry",
                 return_value={"version": 2, "profiles": [{"name": "beta"}], "default": "beta"},
             ),
@@ -94,12 +101,12 @@ class TestProfileDiscovery:
             p1,
             p2,
             mock.patch.object(
-                routes_mod.deploy_profiles,
+                deploy_profiles,
                 "discover_aws_profiles",
                 return_value=["ok-name", "bad name; rm -rf ~"],
             ),
             mock.patch.object(
-                routes_mod.deploy_profiles,
+                deploy_profiles,
                 "load_registry",
                 return_value={"version": 2, "profiles": [], "default": ""},
             ),
@@ -121,9 +128,9 @@ class TestProfileDiscovery:
             p1,
             p2,
             mock.patch.object(
-                routes_mod.deploy_profiles, "discover_aws_profiles", return_value=["real"]
+                deploy_profiles, "discover_aws_profiles", return_value=["real"]
             ),
-            mock.patch.object(routes_mod.deploy_profiles, "locked_registry") as locked,
+            mock.patch.object(deploy_profiles, "locked_registry") as locked,
         ):
             resp = asyncio.run(
                 handlers[("POST", "/profiles/register")](  # type: ignore[operator]
@@ -160,11 +167,11 @@ class TestProfileDiscovery:
             p1,
             p2,
             mock.patch.object(
-                routes_mod.deploy_profiles,
+                deploy_profiles,
                 "discover_aws_profiles",
                 return_value=["alpha", "beta"],
             ),
-            mock.patch.object(routes_mod.deploy_profiles, "locked_registry", _fake_locked),
+            mock.patch.object(deploy_profiles, "locked_registry", _fake_locked),
             mock.patch.object(routes_mod.accounts_mod, "invalidate_cache") as invalidated,
         ):
             resp = asyncio.run(
@@ -195,9 +202,9 @@ class TestProfileDiscovery:
             p1,
             p2,
             mock.patch.object(
-                routes_mod.deploy_profiles, "discover_aws_profiles", return_value=["extra"]
+                deploy_profiles, "discover_aws_profiles", return_value=["extra"]
             ),
-            mock.patch.object(routes_mod.deploy_profiles, "locked_registry", _fake_locked),
+            mock.patch.object(deploy_profiles, "locked_registry", _fake_locked),
             mock.patch.object(routes_mod.accounts_mod, "invalidate_cache"),
         ):
             resp = asyncio.run(
@@ -219,10 +226,10 @@ class TestProfileDiscovery:
             p2,
             mock.patch.object(routes_mod.os, "name", "posix"),
             mock.patch.object(
-                routes_mod.deploy_profiles, "discover_aws_profiles", return_value=None
+                deploy_profiles, "discover_aws_profiles", return_value=None
             ),
             mock.patch.object(routes_mod.accounts_mod, "aws_cli_is_v1", return_value=False),
-            mock.patch.object(routes_mod.deploy_profiles, "load_registry") as registry,
+            mock.patch.object(deploy_profiles, "load_registry") as registry,
         ):
             resp = asyncio.run(
                 handlers[("GET", "/profiles/available")](  # type: ignore[operator]
@@ -254,12 +261,12 @@ class TestProfileDiscovery:
             p2,
             mock.patch.object(routes_mod.os, "name", "posix"),
             mock.patch.object(
-                routes_mod.deploy_profiles, "discover_aws_profiles", return_value=None
+                deploy_profiles, "discover_aws_profiles", return_value=None
             ),
             mock.patch.object(
                 routes_mod.accounts_mod.engine, "run_aws", side_effect=self._aws_cli_v1
             ),
-            mock.patch.object(routes_mod.deploy_profiles, "locked_registry") as locked,
+            mock.patch.object(deploy_profiles, "locked_registry") as locked,
         ):
             req = self._post({"names": ["real"]}) if method == "POST" else _request(method, path)
             resp = asyncio.run(handlers[(method, path)](req))  # type: ignore[operator]
@@ -297,10 +304,10 @@ class TestProfileDiscovery:
             p2,
             mock.patch.object(routes_mod.os, "name", "nt"),
             mock.patch.object(
-                routes_mod.deploy_profiles, "discover_aws_profiles", return_value=None
+                deploy_profiles, "discover_aws_profiles", return_value=None
             ),
             mock.patch.object(
-                routes_mod.deploy_profiles,
+                deploy_profiles,
                 "load_registry",
                 return_value={"version": 2, "profiles": [], "default": ""},
             ),
@@ -325,10 +332,10 @@ class TestProfileDiscovery:
             p2,
             mock.patch.object(routes_mod.os, "name", "posix"),
             mock.patch.object(
-                routes_mod.deploy_profiles, "discover_aws_profiles", return_value=None
+                deploy_profiles, "discover_aws_profiles", return_value=None
             ),
             mock.patch.object(routes_mod.accounts_mod, "aws_cli_is_v1", return_value=False),
-            mock.patch.object(routes_mod.deploy_profiles, "locked_registry") as locked,
+            mock.patch.object(deploy_profiles, "locked_registry") as locked,
             mock.patch.object(routes_mod.accounts_mod, "invalidate_cache") as invalidated,
         ):
             resp = asyncio.run(
@@ -353,9 +360,9 @@ class TestProfileDiscovery:
             p2,
             mock.patch.object(routes_mod.os, "name", "nt"),
             mock.patch.object(
-                routes_mod.deploy_profiles, "discover_aws_profiles", return_value=None
+                deploy_profiles, "discover_aws_profiles", return_value=None
             ),
-            mock.patch.object(routes_mod.deploy_profiles, "locked_registry") as locked,
+            mock.patch.object(deploy_profiles, "locked_registry") as locked,
         ):
             resp = asyncio.run(
                 handlers[("POST", "/profiles/register")](  # type: ignore[operator]
@@ -383,11 +390,13 @@ class TestProfileUnregister:
         return req
 
     def _run(self, reg, body, *, grants=None, revoke_raises=None):
-        """Drive the handler over an in-memory registry.
+        """Drive the handler over an in-memory registry, through the gateway's removal.
 
         ``grants`` is what the mocked ``revoke_for_profile`` answers. Returns
         ``(response, revoke_mock, invalidated_mock, credential_writers)``; the two
         credential writers must stay uncalled for the route to be registry-only.
+        ``revoke_mock.trace`` records the registry lock taken (``registry``), each
+        withdrawal, and the registry saved (``saved``, on a clean exit only).
         """
         handlers = _registered()
         grants = grants or {}
@@ -397,6 +406,7 @@ class TestProfileUnregister:
         def _fake_locked():
             trace.append("registry")
             yield reg
+            trace.append("saved")
 
         def _fake_revoke(profile: str) -> list[str]:
             trace.append(f"revoke:{profile}")
@@ -408,10 +418,10 @@ class TestProfileUnregister:
         with (
             p1,
             p2,
-            mock.patch.object(routes_mod.deploy_profiles, "load_registry", return_value=reg),
-            mock.patch.object(routes_mod.deploy_profiles, "locked_registry", _fake_locked),
-            mock.patch.object(routes_mod.deploy_profiles, "create_aws_profile") as configure,
-            mock.patch.object(routes_mod.deploy_profiles, "discover_aws_profiles") as discover,
+            mock.patch.object(deploy_profiles, "load_registry", return_value=reg),
+            mock.patch.object(deploy_profiles, "locked_registry", _fake_locked),
+            mock.patch.object(deploy_profiles, "create_aws_profile") as configure,
+            mock.patch.object(deploy_profiles, "discover_aws_profiles") as discover,
             mock.patch.object(
                 routes_mod.aws_consent, "revoke_for_profile", side_effect=_fake_revoke
             ) as revoke,
@@ -476,16 +486,17 @@ class TestProfileUnregister:
         self._run(reg, {"names": ["alpha"]})
         assert reg["default"] == "beta"
 
-    def test_withdraws_the_removed_profiles_grants_before_touching_the_registry(self):
+    def test_withdraws_the_removed_profiles_grants_before_the_registry_is_saved(self):
         reg = {"version": 2, "profiles": [{"name": "alpha"}, {"name": "beta"}], "default": "beta"}
         grants = {"alpha": ["s3"], "beta": ["ce"]}
         resp, revoke, _inv, _ = self._run(reg, {"names": ["alpha", "ghost"]}, grants=grants)
         assert _payload(resp)["consentWithdrawn"] == ["s3"]
         # Only the registered name is swept -- never a caller-supplied one -- and
-        # the sweep runs BEFORE the registry write, so a request that dies between
-        # the two leaves a registered-but-unconsented profile, not the reverse.
+        # the sweep runs BEFORE the registry write (inside the gateway's registry
+        # lock, before the save), so a request that dies between the two leaves a
+        # registered-but-unconsented profile, not the reverse.
         revoke.assert_called_once_with("alpha")
-        assert revoke.trace == ["revoke:alpha", "registry"]  # type: ignore[attr-defined]
+        assert revoke.trace == ["registry", "revoke:alpha", "saved"]  # type: ignore[attr-defined]
         assert [p["name"] for p in reg["profiles"]] == ["beta"]
 
     def test_a_failed_withdrawal_leaves_the_registry_untouched(self):
@@ -495,7 +506,8 @@ class TestProfileUnregister:
         )
         assert resp.status == 500
         assert _payload(resp)["code"] == "consent_unwritable"
-        assert revoke.trace == ["revoke:alpha"]  # type: ignore[attr-defined]
+        # The withdrawal failed inside the lock, so the registry was never saved.
+        assert revoke.trace == ["registry", "revoke:alpha"]  # type: ignore[attr-defined]
         assert [p["name"] for p in reg["profiles"]] == ["alpha"]
         invalidated.assert_not_called()
 
@@ -525,8 +537,8 @@ class TestProfileUnregister:
         with (
             p1,
             p2,
-            mock.patch.object(routes_mod.deploy_profiles, "load_registry", return_value=reg),
-            mock.patch.object(routes_mod.deploy_profiles, "locked_registry", _fake_locked),
+            mock.patch.object(deploy_profiles, "load_registry", return_value=reg),
+            mock.patch.object(deploy_profiles, "locked_registry", _fake_locked),
             mock.patch.object(routes_mod.aws_consent, "revoke_for_profile", return_value=[]),
             mock.patch.object(routes_mod.accounts_mod, "invalidate_cache"),
             mock.patch.object(routes_mod, "_audit") as audit,
@@ -543,6 +555,168 @@ class TestProfileUnregister:
             if call.args[0] == "profiles_unregister"
         ]
         assert outcomes == [("profiles_unregister", "success")]
+
+
+class TestUnregisterOnTheHostsStores:
+    """The removal end to end on the host's own files: the registry in the test home,
+    the paid-service consent store, and the gateway's ``ctx.aws_profiles.remove``."""
+
+    @staticmethod
+    def _grant(service: str, profile: str) -> None:
+        aws_consent.record_grant(
+            service,
+            profile=profile,
+            region="us-west-2",
+            account=ACCOUNT,
+            arn=f"arn:aws:iam::{ACCOUNT}:user/{profile}",
+            granted_at="2026-01-01T00:00:00+00:00",
+        )
+
+    def test_a_removed_key_loses_its_consent_and_a_kept_key_keeps_its_own(self):
+        deploy_profiles.save_registry(
+            {
+                "version": 2,
+                "profiles": [
+                    deploy_profiles.make_entry("alpha", "us-west-2"),
+                    deploy_profiles.make_entry("beta", "us-west-2"),
+                ],
+                "default": "alpha",
+            }
+        )
+        self._grant(aws_consent.SERVICE_S3, "alpha")
+        self._grant(aws_consent.SERVICE_COST_EXPLORER, "beta")
+        handlers = _registered()
+        req = _request("POST", "/profiles/unregister")
+        req.json = AsyncMock(return_value={"names": ["alpha"]})  # type: ignore[method-assign]
+        with (
+            mock.patch.object(routes_mod, "is_app_enabled", return_value=True),
+            mock.patch.object(routes_mod, "_owner_refusal", AsyncMock(return_value=None)),
+        ):
+            resp = asyncio.run(handlers[("POST", "/profiles/unregister")](req))  # type: ignore[operator]
+        assert resp.status == 200
+        assert _payload(resp) == {"removed": 1, "skipped": 0, "consentWithdrawn": ["s3"]}
+        # The removed key's grant is gone, so registering the name again starts
+        # unconsented; the kept key's own grant is untouched.
+        assert aws_consent.read_grant(aws_consent.SERVICE_S3) is None
+        kept = aws_consent.read_grant(aws_consent.SERVICE_COST_EXPLORER)
+        assert kept is not None and kept.profile == "beta"
+        reg = deploy_profiles.load_registry()
+        assert [p["name"] for p in reg["profiles"]] == ["beta"]
+        assert reg["default"] == "beta"
+
+
+class TestARefusedGrantTouchesNothing:
+    """The gateway re-reads the ``hostData`` grant on every call. Refused (an approval
+    withdrawn, the app switched off), the route answers 403 with the gateway's reason,
+    and nothing is read, discovered, written or withdrawn."""
+
+    @pytest.mark.parametrize(
+        "method,path,body",
+        [
+            ("GET", "/accounts", None),
+            ("GET", "/profiles/available", None),
+            ("GET", "/profiles/{name}/reconnect-plan", None),
+            ("POST", "/profiles/register", {"names": ["alpha"]}),
+            ("POST", "/profiles/unregister", {"names": ["alpha"]}),
+            ("GET", "/iam-policy", None),
+        ],
+    )
+    def test_the_route_answers_the_refusal(self, method, path, body):
+        handlers = _registered()
+        url = path.replace("{name}", "alpha")
+        req = _request(method, url, match_info={"name": "alpha"} if "{name}" in path else None)
+        if body is not None:
+            req.json = AsyncMock(return_value=body)  # type: ignore[method-assign]
+        with (
+            mock.patch.object(routes_mod, "is_app_enabled", return_value=True),
+            mock.patch.object(routes_mod, "_owner_refusal", AsyncMock(return_value=None)),
+            host_data_granted(refusal="not_approved"),
+            mock.patch.object(deploy_profiles, "discover_aws_profiles") as discover,
+            mock.patch.object(deploy_profiles, "load_registry") as load,
+            mock.patch.object(deploy_profiles, "locked_registry") as locked,
+            mock.patch.object(routes_mod.aws_consent, "revoke_for_profile") as revoke,
+            mock.patch("kiro_crew.deploy.iam.policy_json") as policy,
+            mock.patch.object(routes_mod.accounts_mod, "invalidate_cache") as invalidated,
+        ):
+            resp = asyncio.run(handlers[(method, path)](req))  # type: ignore[operator]
+        assert resp.status == 403
+        assert _payload(resp)["code"] == "not_approved"
+        for untouched in (discover, load, locked, revoke, policy, invalidated):
+            untouched.assert_not_called()
+
+    def test_a_refused_write_is_audited_as_refused(self):
+        handlers = _registered()
+        req = _request("POST", "/profiles/register")
+        req.json = AsyncMock(return_value={"names": ["alpha"]})  # type: ignore[method-assign]
+        with (
+            mock.patch.object(routes_mod, "is_app_enabled", return_value=True),
+            mock.patch.object(routes_mod, "_owner_refusal", AsyncMock(return_value=None)),
+            host_data_granted(refusal="not_enabled"),
+            mock.patch.object(routes_mod, "_audit") as audit,
+        ):
+            resp = asyncio.run(handlers[("POST", "/profiles/register")](req))  # type: ignore[operator]
+        assert resp.status == 403
+        assert _payload(resp)["code"] == "not_enabled"
+        outcomes = [
+            (call.args[0], call.args[2])
+            for call in audit.call_args_list
+            if call.args[0] == "profiles_register"
+        ]
+        assert outcomes == [("profiles_register", "refused")]
+
+
+class TestRegisterThroughTheGateway:
+    """What the gateway's ``add`` changes about registration, pinned."""
+
+    def test_a_name_asked_for_twice_is_added_once_and_skipped_once(self):
+        handlers = _registered()
+        reg = {"version": 2, "profiles": [], "default": ""}
+
+        @contextlib.contextmanager
+        def _fake_locked():
+            yield reg
+
+        req = _request("POST", "/profiles/register")
+        req.json = AsyncMock(return_value={"names": ["alpha", "alpha"]})  # type: ignore[method-assign]
+        with (
+            mock.patch.object(routes_mod, "is_app_enabled", return_value=True),
+            mock.patch.object(routes_mod, "_owner_refusal", AsyncMock(return_value=None)),
+            mock.patch.object(deploy_profiles, "discover_aws_profiles", return_value=["alpha"]),
+            mock.patch.object(
+                routes_mod.accounts_mod, "configured_region", AsyncMock(return_value="")
+            ),
+            mock.patch.object(deploy_profiles, "locked_registry", _fake_locked),
+            mock.patch.object(routes_mod.accounts_mod, "invalidate_cache"),
+        ):
+            resp = asyncio.run(handlers[("POST", "/profiles/register")](req))  # type: ignore[operator]
+        assert _payload(resp) == {"added": 1, "skipped": 1}
+        assert [p["name"] for p in reg["profiles"]] == ["alpha"]
+        assert reg["default"] == "alpha"
+
+    def test_a_name_gone_from_the_machine_by_the_write_is_refused_and_not_written(self):
+        # The gateway lists the AWS CLI's profiles again inside its add; a profile
+        # deleted from the machine after this route's own check is refused there.
+        handlers = _registered()
+        listings = iter([["alpha"], []])
+        req = _request("POST", "/profiles/register")
+        req.json = AsyncMock(return_value={"names": ["alpha"]})  # type: ignore[method-assign]
+        with (
+            mock.patch.object(routes_mod, "is_app_enabled", return_value=True),
+            mock.patch.object(routes_mod, "_owner_refusal", AsyncMock(return_value=None)),
+            mock.patch.object(
+                deploy_profiles, "discover_aws_profiles", side_effect=lambda: next(listings)
+            ),
+            mock.patch.object(
+                routes_mod.accounts_mod, "configured_region", AsyncMock(return_value="")
+            ),
+            mock.patch.object(deploy_profiles, "locked_registry") as locked,
+            mock.patch.object(routes_mod.accounts_mod, "invalidate_cache") as invalidated,
+        ):
+            resp = asyncio.run(handlers[("POST", "/profiles/register")](req))  # type: ignore[operator]
+        assert resp.status == 400
+        assert _payload(resp)["code"] == "unknown_profile"
+        locked.assert_not_called()
+        invalidated.assert_not_called()
 
 
 class TestBootstrapReauthorizes:

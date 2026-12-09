@@ -26,6 +26,7 @@ from aws_control_app_helpers import (  # noqa: F401 -- fixtures are used by name
 from kiro_crew import aws_consent
 from backend import accounts as accounts_mod
 from backend import routes as routes_mod
+from kiro_crew.deploy import profiles as deploy_profiles
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 # An AWS key ID is an Identifier with the structured detectors on, so the
@@ -1009,14 +1010,14 @@ class TestRound29Hardening:
             mock.patch.object(routes_mod, "is_app_enabled", return_value=True),
             mock.patch.object(routes_mod, "_owner_refusal", AsyncMock(return_value=None)),
             mock.patch.object(
-                routes_mod.deploy_profiles, "discover_aws_profiles", return_value=["eu-prof"]
+                deploy_profiles, "discover_aws_profiles", return_value=["eu-prof"]
             ),
             mock.patch.object(
                 routes_mod.accounts_mod,
                 "configured_region",
                 AsyncMock(return_value="eu-central-1"),
             ),
-            mock.patch.object(routes_mod.deploy_profiles, "locked_registry", _fake_locked),
+            mock.patch.object(deploy_profiles, "locked_registry", _fake_locked),
             mock.patch.object(routes_mod.accounts_mod, "invalidate_cache"),
         ):
             req = _request("POST", "/profiles/register")
@@ -1041,12 +1042,12 @@ class TestRound29Hardening:
             mock.patch.object(routes_mod, "is_app_enabled", return_value=True),
             mock.patch.object(routes_mod, "_owner_refusal", AsyncMock(return_value=None)),
             mock.patch.object(
-                routes_mod.deploy_profiles, "discover_aws_profiles", return_value=["bare"]
+                deploy_profiles, "discover_aws_profiles", return_value=["bare"]
             ),
             mock.patch.object(
                 routes_mod.accounts_mod, "configured_region", AsyncMock(return_value="")
             ),
-            mock.patch.object(routes_mod.deploy_profiles, "locked_registry", _fake_locked),
+            mock.patch.object(deploy_profiles, "locked_registry", _fake_locked),
             mock.patch.object(routes_mod.accounts_mod, "invalidate_cache"),
         ):
             req = _request("POST", "/profiles/register")
@@ -1054,7 +1055,7 @@ class TestRound29Hardening:
             resp = asyncio.run(handlers[("POST", "/profiles/register")](req))  # type: ignore[operator]
         assert _payload(resp) == {"added": 1, "skipped": 0}
         # make_entry's own default applies only when the profile declares nothing.
-        assert reg["profiles"][0]["region"] == routes_mod.deploy_profiles.DEFAULT_REGION
+        assert reg["profiles"][0]["region"] == deploy_profiles.DEFAULT_REGION
 
     def test_configured_region_refuses_a_value_that_is_not_a_region(self):
         # ~/.aws/config is operator-writable text and this value flows into an

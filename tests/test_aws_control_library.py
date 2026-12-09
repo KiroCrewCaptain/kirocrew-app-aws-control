@@ -22,6 +22,7 @@ from types import SimpleNamespace as NS
 from unittest import mock
 
 import pytest
+from harness import library_holding
 
 from backend import library
 from kiro_crew.deploy.engine import AWSError
@@ -134,8 +135,7 @@ class TestListPushable:
             description="",
             tags=[],
         )
-        with mock.patch.object(library, "get_default_store") as store:
-            store.return_value.list.return_value = [older, newer]
+        with library_holding(older, newer):
             rows = library.list_pushable(ACCOUNT)
 
         # Newest updatedAt sorts first.
@@ -162,8 +162,7 @@ class TestListPushable:
             description="",
             tags=[],
         )
-        with mock.patch.object(library, "get_default_store") as store:
-            store.return_value.list.return_value = [art]
+        with library_holding(art):
             rows = library.list_pushable(ACCOUNT)
         assert rows[0]["pushedVersion"] is None
 
@@ -181,8 +180,7 @@ class TestListPushable:
             description="",
             tags=[],
         )
-        with mock.patch.object(library, "get_default_store") as store:
-            store.return_value.list.return_value = [art]
+        with library_holding(art):
             rows = library.list_pushable(ACCOUNT)
         assert rows[0]["pushedVersion"] is None
 
@@ -206,10 +204,9 @@ class TestPushArtifact:
             content="",
         )
         with (
-            mock.patch.object(library, "get_default_store") as store,
+            library_holding(art),
             mock.patch.object(library.storage, "put_file") as put,
         ):
-            store.return_value.get.return_value = art
             with pytest.raises(ValueError, match="not pushable yet"):
                 library.push_artifact("p", "us-west-2", "b", ACCOUNT, "pic")
         put.assert_not_called()
@@ -229,10 +226,9 @@ class TestPushArtifact:
             content="# hello\nplain body, no secrets",
         )
         with (
-            mock.patch.object(library, "get_default_store") as store,
+            library_holding(art),
             mock.patch.object(library.storage, "put_file") as put,
         ):
-            store.return_value.get.return_value = art
             entry = library.push_artifact("p", "us-west-2", "bucket", ACCOUNT, "doc")
 
         # Two uploads: the versioned content key and the metadata sidecar.
@@ -275,10 +271,9 @@ class TestPushArtifact:
             content="body",
         )
         with (
-            mock.patch.object(library, "get_default_store") as store,
+            library_holding(art),
             mock.patch.object(library.storage, "put_file") as put,
         ):
-            store.return_value.get.return_value = art
             library.push_artifact("p", "us-west-2", "bucket", ACCOUNT, "my-notes")
 
         sections = {c.args[3] for c in put.call_args_list}
@@ -314,10 +309,9 @@ class TestPushArtifact:
             content="plain body",
         )
         with (
-            mock.patch.object(library, "get_default_store") as store,
+            library_holding(art),
             mock.patch.object(library.storage, "put_file"),
         ):
-            store.return_value.get.return_value = art
             entry = library.push_artifact("p", "us-west-2", "b", ACCOUNT, "doc")
 
         assert entry["slug"] == "doc"
@@ -356,10 +350,9 @@ class TestPushArtifact:
             marks.setdefault("mid_upload", clock.now(dt.timezone.utc))
 
         with (
-            mock.patch.object(library, "get_default_store") as store,
+            library_holding(art),
             mock.patch.object(library.storage, "put_file", side_effect=_slow_upload),
         ):
-            store.return_value.get.return_value = art
             entry = library.push_artifact("p", "us-west-2", "b", ACCOUNT, "doc")
 
         stamped = dt.datetime.fromisoformat(entry["pushedAt"])
@@ -368,6 +361,63 @@ class TestPushArtifact:
         assert stamped >= marks["mid_upload"].replace(microsecond=0)
         assert library.reconcile(ACCOUNT, set(), observed_at=marks["mid_upload"]) == []
         assert "doc" in library.read_ledger()[ACCOUNT]
+
+
+class TestTheHostsLibrary:
+    """The listing and the push read the person's real library through the gateway.
+
+    Every other case here hands the module a stand-in library; these build a real
+    store and leave ``ctx.artifact_library`` as the gateway provides it, so the record
+    shape the module reads is the one the seam really answers with.
+    """
+
+    @pytest.fixture
+    def store(self, tmp_path, monkeypatch):
+        from kiro_crew.artifacts import ArtifactStore
+
+        real = ArtifactStore(tmp_path / "artifacts")
+        monkeypatch.setattr("kiro_crew.artifacts.get_default_store", lambda: real)
+        return real
+
+    def test_lists_the_stored_artifact_with_no_push_state(self, store, tmp_path, monkeypatch):
+        _ledger_at(monkeypatch, tmp_path)
+        store.create(name="Notes", content="# notes", slug="notes", kind="markdown")
+
+        rows = library.list_pushable(ACCOUNT)
+
+        assert [(r["slug"], r["name"], r["kind"], r["version"]) for r in rows] == [
+            ("notes", "Notes", "markdown", 1)
+        ]
+        assert rows[0]["pushedVersion"] is None
+
+    def test_pushes_the_stored_content_under_its_slug(self, store, tmp_path, monkeypatch):
+        _ledger_at(monkeypatch, tmp_path)
+        store.create(name="Notes", content="# notes\nplain body", slug="notes", kind="markdown")
+        uploaded: dict[str, str] = {}
+
+        def _capture(*args, **_kwargs):
+            uploaded[args[4]] = Path(args[5]).read_text(encoding="utf-8")
+            return "etag"
+
+        with mock.patch.object(library.storage, "put_file", side_effect=_capture):
+            entry = library.push_artifact("p", "us-west-2", "bucket", ACCOUNT, "notes")
+
+        assert sorted(uploaded) == ["notes/meta.json", "notes/v1.md"]
+        assert uploaded["notes/v1.md"] == "# notes\nplain body"
+        assert json.loads(uploaded["notes/meta.json"])["name"] == "Notes"
+        assert (entry["slug"], entry["version"], entry["kind"]) == ("notes", 1, "markdown")
+
+    def test_a_slug_the_library_does_not_hold_uploads_nothing(self, store, tmp_path, monkeypatch):
+        # The route answers this class with a 404, so the gateway must raise it.
+        from backend._host import ArtifactNotFoundError
+
+        _ledger_at(monkeypatch, tmp_path)
+        with (
+            mock.patch.object(library.storage, "put_file") as put,
+            pytest.raises(ArtifactNotFoundError),
+        ):
+            library.push_artifact("p", "us-west-2", "bucket", ACCOUNT, "absent")
+        put.assert_not_called()
 
 
 # --------------------------------------------------------------------------
@@ -660,10 +710,9 @@ class TestReconcile:
         )
         observed_at = dt.datetime.now(dt.timezone.utc)
         with (
-            mock.patch.object(library, "get_default_store") as store,
+            library_holding(art),
             mock.patch.object(library.storage, "put_file"),
         ):
-            store.return_value.get.return_value = art
             library.push_artifact("p", "us-west-2", "b", ACCOUNT, "doc")
         assert library.reconcile(ACCOUNT, set(), observed_at=observed_at) == []
         assert "doc" in library.read_ledger()[ACCOUNT]

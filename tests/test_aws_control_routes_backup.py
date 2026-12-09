@@ -8,6 +8,7 @@ next backup carries), and the IAM policy render.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -952,6 +953,21 @@ class TestIamPolicy:
             )
         assert _payload(resp) == {"policy": {"Version": "2012-10-17"}}
         policy.assert_called_once_with(tier="drive")
+
+    def test_the_policy_text_is_the_drive_tier_byte_for_byte(self):
+        # Rendered by the gateway (``ctx.aws_profiles.drive_policy``), the text the
+        # owner pastes into their account is exactly what ``deploy.iam`` renders for
+        # the drive tier, the answer the built-in's own call gave.
+        from kiro_crew.deploy import iam
+
+        handlers = _registered()
+        with mock.patch.object(routes_mod, "is_app_enabled", return_value=True):
+            resp = asyncio.run(
+                handlers[("GET", "/iam-policy")](_request("GET", "/iam-policy"))  # type: ignore[operator]
+            )
+        assert resp.status == 200
+        assert _payload(resp) == {"policy": iam.policy_json(tier="drive")}
+        assert json.loads(_payload(resp)["policy"]) == iam.policy_document(tier="drive")
 
 
 class TestBackupRetentionRoute:

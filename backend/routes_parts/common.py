@@ -325,6 +325,38 @@ def _unsupported(message: str, code: str) -> web.Response:
     return web.json_response({"error": message, "code": code}, status=501)
 
 
+#: A gateway seam's refusal by its reason code: the status and the message it answers
+#: with. The key registry's own rules answer as this app's checks of the same rule do;
+#: a store the gateway could not read or write is a local fault, a 500 as it was before
+#: the gateway held the registry. Any other reason (the ``hostData`` grant is not
+#: declared, approved or enabled, a library entry is a link) is the gateway declining
+#: the call: 403.
+_REFUSALS: dict[str, tuple[int, str]] = {
+    "invalid_names": (400, "a profile name is not in the accepted form"),
+    "invalid_region": (400, "a profile's region is not in the accepted form"),
+    "unknown_profile": (400, "a name is not a profile on this machine"),
+    "profiles_unavailable": (503, "could not list this machine's AWS profiles"),
+    "consent_unwritable": (500, "consent could not be withdrawn"),
+    "registry_unreadable": (500, "the key registry could not be read"),
+    "registry_unwritable": (500, "the key registry could not be written"),
+    "unreadable": (500, "the artifact library could not be read"),
+}
+
+
+def _refused_by_gateway(exc: PermissionError) -> web.Response | None:
+    """The answer to a gateway seam's refusal, or ``None`` for any other ``PermissionError``.
+
+    ``ctx.aws_profiles`` and ``ctx.artifact_library`` refuse with a ``PermissionError``
+    carrying its ``reason``, having read or written nothing. A ``PermissionError``
+    without one is a local file's, and is not answered here.
+    """
+    reason = getattr(exc, "reason", None)
+    if not isinstance(reason, str) or not reason:
+        return None
+    status, message = _REFUSALS.get(reason, (403, "Kiro Crew refused this request"))
+    return web.json_response({"error": message, "code": reason}, status=status)
+
+
 def _ledger_corrupt(code: str) -> web.Response:
     """Map a ledger reader's corruption refusal to a coded response.
 
@@ -471,7 +503,13 @@ def _guarded(handler: Handler) -> Handler:
                 error=f"non-owner caller (app={request.get('app') or ''})",
             )
             return denied
-        return await handler(request)
+        try:
+            return await handler(request)
+        except PermissionError as exc:
+            refused = _refused_by_gateway(exc)
+            if refused is None:
+                raise
+            return refused
 
     return _wrapped
 
@@ -493,6 +531,13 @@ def _mutating(operation: str) -> Callable[[Handler], Handler]:
                 )
             try:
                 response = await handler(request)
+            except PermissionError as exc:
+                # A gateway seam refused (the key registry, the artifact library):
+                # answered here, so the row below records the write as refused.
+                refused = _refused_by_gateway(exc)
+                if refused is None:
+                    raise
+                response = refused
             except AWSError as exc:
                 # The handler already ran against AWS, so this audit and the
                 # success/refused one below must survive a client disconnect:
