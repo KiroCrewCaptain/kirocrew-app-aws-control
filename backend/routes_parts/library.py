@@ -10,7 +10,6 @@ from typing import Any
 
 from aiohttp import web
 
-from .._host import aws_consent
 from .. import library as library_mod
 from .. import storage as storage_mod
 from .common import (
@@ -32,6 +31,7 @@ from .common import (
 )
 from .drive import _require_drive
 from .._host import AWSError
+from ..aws_values import SERVICE_S3
 
 # --------------------------------------------------------------------------
 # Library
@@ -66,7 +66,7 @@ async def _reconciled_remote_slugs(request: web.Request) -> tuple[set[str] | Non
         await _audit("library_list", request.path, "denied", error="account_unavailable")
         return None, "no working connection for this account"
     account, profile, region = target
-    if await _consent(aws_consent.SERVICE_S3, profile, region) is not None:
+    if await _consent(SERVICE_S3, profile, region) is not None:
         return None, "S3 is not confirmed for the account in use"
     try:
         bucket = await _drive_bucket(account, profile, region)

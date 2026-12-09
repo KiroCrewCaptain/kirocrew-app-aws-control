@@ -20,7 +20,8 @@ the app takes from the gateway comes through this file, in two kinds.
      the backups run on. Without it no backup can start;
    - ``ctx.audit.record`` (level 0), as :func:`sel` ``().log_api_access``. Rows read
      caller ``app:aws-control`` and operation ``aws-control.<verb>``;
-   - ``ctx.data_dir``, as :func:`app_data_dir`;
+   - ``ctx.data_dir``, as :func:`app_data_dir`. Before a hook bound the context
+     there is none, and the read is refused;
    - ``ctx.aws_cli`` with its ``harden_bucket`` (level 51), as :func:`bucket_hardening`:
      the gateway creates the drive bucket and locks it down itself. Without it the
      drive is created and hardened through the host functions below, as the built-in
@@ -51,6 +52,13 @@ the app takes from the gateway comes through this file, in two kinds.
    :func:`missing` names what this gateway did not provide; ``register_routes``
    then serves only refusals and ``on_startup`` starts nothing (``ctx.health``
    names the gap). PORTING.md lists each surface with the seam it needs.
+
+What the built-in took from the gateway that is plain data, or a helper with no policy
+of its own, is not read here at all: the consent ids, the profile and region patterns,
+the drive's tag and TLS-only statement, the facade mirror, the per-loop lock and the
+body integer are the app's own copies (``aws_values``, ``_facade_mirror``,
+``loop_lock``, ``body_numbers``), held equal to the pinned Kiro Crew's by
+``tests/test_copied_host_values.py``.
 """
 
 from __future__ import annotations
@@ -212,19 +220,16 @@ def artifact_library() -> Any:
 def app_data_dir(name: str = APP_NAME) -> Path:
     """This app's data directory: ``ctx.data_dir``.
 
-    Before a context is bound (an import-time read, a CLI process) it is the same
-    ``<data home>/apps/<name>/data`` the host computes, through the host's own helper
-    (``apps.manager.app_data_dir`` in :data:`HOST_IMPORTS`). Neither: refused.
+    Every read runs inside a route or a hook, after :func:`bind`. Before a context is
+    bound, or on one without a ``data_dir``, there is no directory to name, so the read
+    is refused rather than guessed.
     """
     if name != APP_NAME:
         raise HostUnavailable(f"{APP_NAME} has no data directory for {name!r}")
     data_dir = getattr(_ctx, "data_dir", None)
     if isinstance(data_dir, Path):
         return data_dir
-    host = _lookup("_host_app_data_dir")
-    if getattr(host, "_aws_control_stand_in", False):
-        raise HostUnavailable("this Kiro Crew does not provide the app data directory")
-    return Path(host(name))
+    raise HostUnavailable("no hook context with a data directory is bound yet")
 
 
 class _Audit:
@@ -274,7 +279,6 @@ def sel() -> _Audit:
 # constant or a submodule, exactly as a ``from <module> import <name>`` reads it.
 HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew": (
-        "_facade_mirror",
         "aws_consent",
         "hooks",
         "platform_compat",
@@ -299,25 +303,16 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "publish_denied_reason",
         "scrub_outbound",
     ),
-    "kiro_crew.apps.manager": ("app_data_dir",),
     "kiro_crew.apps.seams": (),
     "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
-    "kiro_crew.dashboard.body_numbers": ("body_int",),
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
-    "kiro_crew.deploy": ("engine", "profiles"),
+    "kiro_crew.deploy": ("engine",),
     "kiro_crew.deploy.engine": ("_checked", "_harden_bucket"),
     "kiro_crew.history": ("SESSIONS_DIR_NAME",),
     "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
-    "kiro_crew.loop_lock": ("LoopBoundLock",),
     "kiro_crew.platform.context": ("redact_log_via_context",),
     "kiro_crew.sandbox": ("carveout_shadowed_by_foreign_mask", "crew_home_visible_spellings"),
     "kiro_crew.snapshot": ("snapshot_main",),
-}
-
-#: Host names this module serves under another name, because the public-seam
-#: wrapper above owns the plain one.
-_RENAMED: dict[tuple[str, str], str] = {
-    ("kiro_crew.apps.manager", "app_data_dir"): "_host_app_data_dir",
 }
 
 #: Names that are exception types: their stand-in must be catchable.
@@ -326,14 +321,12 @@ _EXCEPTIONS = frozenset({"AWSError", "JobError", "UnknownJobKind", "ArtifactNotF
 #: Names that are modules: their stand-in raises on the first attribute read.
 _MODULES = frozenset(
     {
-        "_facade_mirror",
         "aws_consent",
         "hooks",
         "platform_compat",
         "snapshot",
         "snapshot_redact",
         "engine",
-        "profiles",
     }
 )
 
@@ -350,15 +343,6 @@ class _MissingModule:
         raise HostUnavailable(f"this Kiro Crew does not provide {self.__name}.{attr}")
 
 
-class _MissingLock:
-    """``LoopBoundLock`` on a gateway without it: constructible, refuses on use."""
-
-    _aws_control_stand_in = True
-
-    def __getattr__(self, attr: str) -> Any:
-        raise HostUnavailable("this Kiro Crew does not provide loop_lock.LoopBoundLock")
-
-
 class _MissingConstant(str):
     """A host constant this gateway does not have (an empty string, flagged)."""
 
@@ -371,8 +355,6 @@ def _stand_in(module_name: str, name: str) -> Any:
         return type(name, (HostUnavailable,), {"_aws_control_stand_in": True})
     if name in _MODULES:
         return _MissingModule(qualified)
-    if name == "LoopBoundLock":
-        return _MissingLock
     if name == "sqlite3":
         # The host's shim only picks a newer SQLite build when one is installed;
         # the standard library's module is the same API.
@@ -402,7 +384,7 @@ def _resolve_one(module: Any, module_name: str, name: str) -> Any:
 
 #: exported name -> (module, attribute), built from :data:`HOST_IMPORTS`.
 _INDEX: dict[str, tuple[str, str]] = {
-    _RENAMED.get((module_name, name), name): (module_name, name)
+    name: (module_name, name)
     for module_name, names in HOST_IMPORTS.items()
     for name in names
 }

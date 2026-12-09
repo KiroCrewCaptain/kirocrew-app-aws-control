@@ -10,7 +10,9 @@
 * The durable jobs come from ``ctx.job``.
 * SEL writes go through ``ctx.audit.record`` with the ``aws_control.`` prefix
   dropped (the host namespaces the operation itself).
-* ``on_startup`` registers the three core seams this app provides, and does
+* The data directory is ``ctx.data_dir``; before a context is bound it is refused,
+  never computed by the app.
+* ``on_startup`` registers the two core seams this app provides, and does
   nothing on a host that lacks what the app needs.
 * The page's consent card calls Kiro Crew's own ``/api/aws/consent``, declared as an
   exact entry; the app serves no consent route of its own.
@@ -122,6 +124,22 @@ class TestLifecycleGate:
         assert _payload(response)["code"] == "app_disabled"
 
 
+class TestDataDir:
+    def test_the_data_dir_is_the_bound_contexts(self, bound_ctx, tmp_path):
+        bound_ctx.fixed_data_dir = tmp_path / "data"
+        assert _host.app_data_dir("aws-control") == tmp_path / "data"
+
+    def test_without_a_bound_data_dir_the_read_is_refused(self):
+        for ctx in (None, SimpleNamespace()):
+            _host.bind(ctx)
+            with pytest.raises(_host.HostUnavailable):
+                _host.app_data_dir("aws-control")
+
+    def test_another_apps_data_dir_is_refused(self, bound_ctx):
+        with pytest.raises(_host.HostUnavailable):
+            _host.app_data_dir("personal-shopper")
+
+
 class TestOwnerGate:
     def test_without_the_seam_everyone_is_refused(self):
         _host.bind(SimpleNamespace())
@@ -167,8 +185,10 @@ class TestJobsAndAudit:
 
 
 class TestStartup:
-    def test_on_startup_registers_the_three_core_seams(self, bound_ctx):
+    def test_on_startup_registers_the_two_core_seams(self, bound_ctx):
         registered: list[tuple] = []
+        # The registry still names transfer_staging, as the pinned Kiro Crew's does;
+        # no core caller asks it, so the app registers no provider for it.
         fake = SimpleNamespace(
             SEAM_CREW_RUNTIME="crew_runtime",
             SEAM_AWS_ACCOUNT_POLICY="aws_account_policy",
@@ -191,7 +211,6 @@ class TestStartup:
         assert [(s, a) for s, a, _p in registered] == [
             ("crew_runtime", "aws-control"),
             ("aws_account_policy", "aws-control"),
-            ("transfer_staging", "aws-control"),
         ]
         assert registered[0][2].runtime_dir == seams.CREW_RUNTIME_DIR
         assert (seams.CREW_RUNTIME_DIR / "Dockerfile").is_file()
@@ -207,7 +226,7 @@ class TestStartup:
             register=_refuse,
         )
         problems = seams.register(fake)
-        assert len(problems) == 3 and "already provided" in problems[0]
+        assert len(problems) == 2 and "already provided" in problems[0]
 
     def test_on_startup_on_a_host_without_the_seams_starts_nothing(self):
         ctx = harness.make_ctx(sdk_level=1)

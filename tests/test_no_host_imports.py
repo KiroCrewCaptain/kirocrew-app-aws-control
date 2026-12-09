@@ -32,7 +32,6 @@ _SHIM = "_host.py"
 #: module -> names. Each row is a gap PORTING.md names with the seam it needs.
 PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew": (
-        "_facade_mirror",
         "aws_consent",
         "hooks",
         "platform_compat",
@@ -57,16 +56,13 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "publish_denied_reason",
         "scrub_outbound",
     ),
-    "kiro_crew.apps.manager": ("app_data_dir",),
     "kiro_crew.apps.seams": (),
     "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
-    "kiro_crew.dashboard.body_numbers": ("body_int",),
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
-    "kiro_crew.deploy": ("engine", "profiles"),
+    "kiro_crew.deploy": ("engine",),
     "kiro_crew.deploy.engine": ("_checked", "_harden_bucket"),
     "kiro_crew.history": ("SESSIONS_DIR_NAME",),
     "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
-    "kiro_crew.loop_lock": ("LoopBoundLock",),
     "kiro_crew.platform.context": ("redact_log_via_context",),
     "kiro_crew.sandbox": ("carveout_shadowed_by_foreign_mask", "crew_home_visible_spellings"),
     "kiro_crew.snapshot": ("snapshot_main",),

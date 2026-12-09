@@ -34,8 +34,8 @@ from typing import Any
 from ._host import aws_consent
 from ._host import aws_profiles
 from ._host import engine
-from ._host import profiles as deploy_profiles
-from ._host import LoopBoundLock
+from .aws_values import DEFAULT_REGION, PROFILE_RE, REGION_RE, now_iso
+from .loop_lock import LoopBoundLock
 
 logger = logging.getLogger(__name__)
 
@@ -206,7 +206,7 @@ async def classify_profile(name: str) -> str:
     the SHAPE (which Reconnect path applies), so nothing beyond the kind is
     kept or returned.
     """
-    if not aws_consent._PROFILE_RE.match(name or ""):
+    if not PROFILE_RE.match(name or ""):
         return KIND_OTHER
     for setting, kind in (
         (_KIND_SSO_SESSION, KIND_SSO),
@@ -254,7 +254,7 @@ async def configured_region(name: str) -> str:
     if rc != 0:
         return ""
     value = (out or "").strip()
-    return value if deploy_profiles._REGION_RE.match(value) else ""
+    return value if REGION_RE.match(value) else ""
 
 
 def reconnect_plan(kind: str, name: str) -> dict[str, Any]:
@@ -275,7 +275,7 @@ def reconnect_plan(kind: str, name: str) -> dict[str, Any]:
     profile charset (no whitespace, no shell metacharacters) before it may
     appear here. A name failing that shape yields guidance with no command.
     """
-    if not aws_consent._PROFILE_RE.match(name or ""):
+    if not PROFILE_RE.match(name or ""):
         return {"method": "terminal", "kind": KIND_OTHER, "command": ""}
     # The charset gate above is a SHELL-SAFETY check, not a secret check: it
     # admits `[A-Za-z0-9._@=+-]` up to 128 chars, which is exactly the shape an
@@ -308,7 +308,7 @@ async def _fold_profile(
 ) -> ProfileView:
     """Probe + classify one registry entry into its view."""
     name = entry["name"]
-    region = entry.get("region") or deploy_profiles.DEFAULT_REGION
+    region = entry.get("region") or DEFAULT_REGION
     identity = await aws_consent.probe_identity(name, region, use_cache=not refresh)
     kind = await classify_profile(name)
     return ProfileView(
@@ -357,7 +357,7 @@ async def _build_snapshot(*, refresh: bool = False) -> dict[str, Any]:
             "profiles": len(views),
             "profilesHealthy": healthy,
         },
-        "generatedAt": deploy_profiles.now_iso(),
+        "generatedAt": now_iso(),
     }
 
 

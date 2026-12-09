@@ -9,7 +9,6 @@ from typing import Any
 
 from aiohttp import web
 
-from .._host import aws_consent
 from .. import accounts as accounts_mod
 from .. import backup as backup_mod
 from .. import storage as storage_mod
@@ -27,6 +26,7 @@ from .drive import _require_drive
 from .._host import JobError, UnknownJobKind
 from .._host import get_sdk as get_job_sdk
 from .._host import AWSError
+from ..aws_values import SERVICE_S3
 
 # --------------------------------------------------------------------------
 # Backup
@@ -233,7 +233,7 @@ async def _handle_backup_status(request: web.Request) -> web.Response:
     # no archives, so without it a fresh install would see an empty list on the one
     # occasion the bucket holds the only surviving copy.
     include_others = request.query.get("others") == "1"
-    denied = await _consent(aws_consent.SERVICE_S3, profile, region)
+    denied = await _consent(SERVICE_S3, profile, region)
     if denied is None:
         try:
             bucket = await _drive_bucket(account, profile, region)

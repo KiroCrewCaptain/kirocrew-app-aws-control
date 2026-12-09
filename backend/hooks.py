@@ -39,6 +39,7 @@ from . import accounts as accounts_mod
 from . import backup as backup_mod
 from . import seams as seams_mod
 from ._host import JobError, UnknownJobKind, aws_consent, get_sdk
+from .aws_values import SERVICE_S3
 
 logger = logging.getLogger(__name__)
 
@@ -197,9 +198,7 @@ async def _run_once(sdk: Any) -> None:
             if gap:
                 logger.info("aws-control nightly: transcripts withheld -- %s", gap)
         return
-    allowed = await aws_consent.refuse_and_log(
-        aws_consent.SERVICE_S3, profile=profile, region=region
-    )
+    allowed = await aws_consent.refuse_and_log(SERVICE_S3, profile=profile, region=region)
     if not allowed:
         return  # refuse_and_log already logged + audited
     # The kinds this wake is actually for. A transcripts-only wake must not claim
@@ -389,9 +388,9 @@ async def on_startup(ctx: Any) -> None:
     if gaps:
         _mark_degraded(ctx, "backups and seams are off; this Kiro Crew lacks " + ", ".join(gaps))
         return
-    # The seams core asks this app for (crew runtime, account policy, transfer
-    # staging). The built-in registered them from its seams module on core's first
-    # lookup; an installed app registers them here.
+    # The seams core asks this app for (crew runtime, account policy). The built-in
+    # registered them from its seams module on core's first lookup; an installed app
+    # registers them here.
     problems = seams_mod.register(_host.seam_registry())
     if problems:
         _mark_degraded(ctx, "a core seam was not registered: " + "; ".join(problems))

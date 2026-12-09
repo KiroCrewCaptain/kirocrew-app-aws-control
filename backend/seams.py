@@ -1,6 +1,6 @@
 """The aws-control app's providers for Kiro Crew's registration seams.
 
-Kiro Crew core asks three questions only this app can answer, and never imports
+Kiro Crew core asks two questions only this app can answer, and never imports
 the app to ask them (``kiro_crew.apps.seams``):
 
 * ``crew_runtime``: where the crew container runtime's Docker build context is
@@ -8,9 +8,11 @@ the app to ask them (``kiro_crew.apps.seams``):
   image cache keys it on, are Kiro Crew's own (``kirocrew crew-bundle``), so this
   app carries no bundle builder and provides no digest;
 * ``aws_account_policy``: which AWS profile an account-level paid service runs
-  under, and what kind of sign-in a profile uses (``backend/accounts.py``);
-* ``transfer_staging``: a private directory under the sandbox-masked transfer
-  root, for a file the AWS CLI must read by name (``backend/storage.py``).
+  under, and what kind of sign-in a profile uses (``backend/accounts.py``).
+
+The built-in also answered ``transfer_staging``, a private directory for a file the
+AWS CLI must read by name. No core caller asks it any more (core cuts its own), so
+this app registers no provider for it.
 
 The built-in answered from a ``seams.py`` core imported on its first lookup. An
 installed app has no such hook, so :func:`register` is called from this app's
@@ -26,7 +28,6 @@ provider answers whether or not the app is enabled, as the built-in's did.
 
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
@@ -69,20 +70,10 @@ class _AwsAccountPolicy:
         return await accounts.classify_profile(profile) == accounts.KIND_SSO
 
 
-class _TransferStaging:
-    """``kiro_crew.apps.seams.TransferStaging``, from ``backend/storage.py``."""
-
-    def pinned_staging(self, prefix: str) -> AbstractContextManager[tuple[Path, int]]:
-        from . import storage
-
-        return storage.pinned_staging(prefix)
-
-
 #: seam constant name on ``kiro_crew.apps.seams`` -> the provider this app gives it.
 PROVIDERS: dict[str, Any] = {
     "SEAM_CREW_RUNTIME": _CrewRuntime(),
     "SEAM_AWS_ACCOUNT_POLICY": _AwsAccountPolicy(),
-    "SEAM_TRANSFER_STAGING": _TransferStaging(),
 }
 
 

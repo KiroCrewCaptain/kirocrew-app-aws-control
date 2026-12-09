@@ -1553,8 +1553,13 @@ class TestDriveKeyLocks:
                     # The handler is observed parked on the held destination
                     # key before the absence is asserted: a probe before the
                     # lock would already be in ``calls`` by then, so the
-                    # empty-calls assertion cannot pass vacuously.
-                    await until_parked(routes_mod._drive_key_locks[f"{bucket}\ndrive\nb.txt"])
+                    # empty-calls assertion cannot pass vacuously. The key lock is
+                    # the app's own LoopBoundLock, which Kiro Crew's until_parked
+                    # does not know, so it waits on the running loop's lock inside
+                    # it: the one this test holds and the handler parks on, which
+                    # is what until_parked reads for Kiro Crew's LoopBoundLock.
+                    key_lock = routes_mod._drive_key_locks[f"{bucket}\ndrive\nb.txt"]
+                    await until_parked(key_lock._locks[asyncio.get_running_loop()])
                     assert calls == []
                 resp = await task
                 assert not copy.called

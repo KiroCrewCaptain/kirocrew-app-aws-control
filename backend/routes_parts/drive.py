@@ -12,7 +12,6 @@ import time
 
 from aiohttp import web
 
-from .._host import aws_consent
 from .. import storage as storage_mod
 from .common import (
     _DOWNLOAD_URL_SECS,
@@ -41,6 +40,7 @@ from .common import (
 )
 from .._host import bucket_hardening, is_app_enabled
 from .._host import AWSError
+from ..aws_values import SERVICE_S3
 
 # --------------------------------------------------------------------------
 # Drive
@@ -52,7 +52,7 @@ async def _handle_drive_status(request: web.Request) -> web.Response:
     if isinstance(target, web.Response):
         return target
     account, profile, region = target
-    denied = await _consent(aws_consent.SERVICE_S3, profile, region)
+    denied = await _consent(SERVICE_S3, profile, region)
     if denied:
         return denied
     try:
@@ -92,7 +92,7 @@ async def _handle_drive_bootstrap(request: web.Request) -> web.Response:
     if isinstance(target, web.Response):
         return target
     account, profile, region = target
-    denied = await _consent(aws_consent.SERVICE_S3, profile, region)
+    denied = await _consent(SERVICE_S3, profile, region)
     if denied:
         return denied
     body = await _body(request)
@@ -135,7 +135,7 @@ async def _handle_drive_bootstrap(request: web.Request) -> web.Response:
                 "this connection changed while the drive was being created; " "nothing was created",
                 "account_mismatch",
             )
-        denied = await _consent(aws_consent.SERVICE_S3, profile, region)
+        denied = await _consent(SERVICE_S3, profile, region)
         if denied:
             return denied
 
@@ -172,14 +172,14 @@ async def _handle_drive_bootstrap(request: web.Request) -> web.Response:
         aws = bucket_hardening()
         ticket = None
         if aws is not None:
-            ticket = await aws.authorize(aws_consent.SERVICE_S3, profile=profile, region=region)
+            ticket = await aws.authorize(SERVICE_S3, profile=profile, region=region)
             if ticket is None:
                 await _audit("drive_bootstrap", request.path, "denied", error="aws_consent_required")
                 return web.json_response(
                     {
                         "error": "this paid service is not confirmed for the account in use",
                         "code": "aws_consent_required",
-                        "service": aws_consent.SERVICE_S3,
+                        "service": SERVICE_S3,
                     },
                     status=409,
                 )
@@ -213,7 +213,7 @@ async def _require_drive(request: web.Request) -> tuple[str, str, str, str] | we
     if isinstance(target, web.Response):
         return target
     account, profile, region = target
-    denied = await _consent(aws_consent.SERVICE_S3, profile, region)
+    denied = await _consent(SERVICE_S3, profile, region)
     if denied:
         return denied
     try:

@@ -869,12 +869,12 @@ class TestRound24Hardening:
         # Trimming first can cut a credential in half, and a half token matches
         # no redaction pattern - so the fragment survives every later pass. The
         # secret is placed so that a naive `err[:200]` would split it.
-        from kiro_crew.deploy import engine
+        from backend.aws_values import trimmed_stderr
 
         secret = SECRET
         # A blank before it: a token glued to a letter is no token.
         padded = "x" * 189 + " " + secret + " trailing context"
-        out = engine._trimmed_stderr(padded)
+        out = trimmed_stderr(padded)
 
         assert len(out) <= 200
         # Neither the whole token nor a recognisable head of it may survive.

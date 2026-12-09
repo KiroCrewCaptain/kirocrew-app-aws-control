@@ -108,7 +108,9 @@ A fix released here bumps the patch version, so an installed copy shows the upda
 | `is_owner_dashboard_request` + `_owner_denial_response` (private dashboard handlers) | `ctx.require_owner(request, "access")` (level 1) | The host's own owner gate, with the same predicate. App tokens are still refused. The refusal is the host's: a 403 with code `owner_only` (the built-in said `dashboard_owner_required`; the page never branched on it), or a 401 for a stale pre-owner session. |
 | `job_sdk.get_sdk("aws-control")` | `ctx.job` of the context bound on the latest enable | `permissions.jobs` (unchanged) is what puts it on the context. A re-enable rebinds, so the nightly loop picks up the fresh SDK as before. |
 | `sel().log_api_access(caller=..., operation="aws_control.<op>", source=...)` | `ctx.audit.record("<op>", outcome, resources=..., error=...)` | The level-0 audit seam. Rows read caller `app:aws-control`, operation `aws-control.<op>`. The built-in's `caller` (`dashboard-owner` vs `aws-control-nightly`) has no field on the seam and is not recorded (gap 6). |
-| `seams.py` registering three core seams on core's first lookup | `backend/seams.py`, registered by `on_startup` through the host's `kiro_crew.apps.seams.register` under the same id | The path that module documents for an installed app. The id is the manifest name, so an adopted copy replaces the built-in's providers rather than colliding with them. A refusal is reported in `ctx.health`, never raised. |
+| `seams.py` registering three core seams on core's first lookup | `backend/seams.py`, registered by `on_startup` through the host's `kiro_crew.apps.seams.register` under the same id; `crew_runtime` and `aws_account_policy` only | The path that module documents for an installed app. The id is the manifest name, so an adopted copy replaces the built-in's providers rather than colliding with them. A refusal is reported in `ctx.health`, never raised. The third, `transfer_staging`, has no provider here: no core caller asks it, because core cuts its own staging directory. |
+| `app_data_dir("aws-control")` (private `apps.manager`), also before any hook ran | `ctx.data_dir` of the bound context, through `_host.app_data_dir`; refused with `HostUnavailable` before a context is bound | Every read is inside a route or a hook, after the context is bound, so the app never computes the directory itself. |
+| The owner denial's log line and audit row naming the caller's app (`request["app"]`) | Neither names it | The app reads no private request key. The host's own owner gate still audits the denial, with the user named; the app claim is not in that row yet, and a separate core change adds it. |
 | `from kiro_crew.apps.builtins.aws_control.backend.X import ...` | `from .X import ...` / `from ..X import ...` | Hook files load into a synthetic package; relative imports are the documented form. |
 | Every other `from kiro_crew... import ...` | `from ._host import ...` | See "Private Kiro Crew imports" below. |
 | `iconUrl` / `heroImage*` / `heroImageDetail*` as `/app-assets/aws-control/*.svg`, `screenshots` `/app-assets/...` | `iconPath` / `heroImage*` / `heroImageDetail*` / `screenshots` as repo-relative PNGs under `assets/` | A registry app's art is repo-relative, and the catalog's publish step refuses SVG for a non-builtin source. The PNGs were rendered from the built-in SVGs (kept beside them): the icon at 512×512 on an opaque `#ecfeff` tile with `--ico-a` / `--ico-b` fixed to `#22d3ee` / `#0e7490`, the heroes at 1200×675, the detail heroes at 1200×288. |
@@ -141,7 +143,7 @@ with a refusing stand-in when the gateway lacks it.
 | Module | Names | What it is | The seam it needs |
 |---|---|---|---|
 | `kiro_crew.apps.backend_sdk` (public) | `AWSError`, `ArtifactNotFoundError`, `JobError`, `UnknownJobKind`; `atomic_write`, `mkdirs_owner_only`; `file_lock`, `open_lock_file`, `first_linked_ancestor`, `is_link_or_junction`; `effective_sandbox_mode`, `publish_denied_reason`; `scrub_outbound`; `contains_credential_finding`, `contains_exfiltration_url` | The backend SDK's spelling of what the built-in imported from `deploy.engine`, `artifacts`, `apps.job_sdk`, `atomic_write`, `owner_only_files`, `platform_compat`, `sandbox`, `publish_governance`, `security` and `deploy.scan`: the error classes the gateway's seams raise (the gateway's own objects), and call-time delegates to the same functions. `scrub_outbound` is the one outbound redaction pass (the baseline, then the active policy, then blocked links) every preview, listing name, label, error body and retention log line goes through; the retention log lines take it through `_redact_log_text`, which writes a fixed placeholder when it raises. The two content checks are the Library push's refusals | None: this is the seam. The error classes are level 61 (kirodotdev/KiroCrew#48377), the rest level 22 or below |
-| `kiro_crew.deploy`, `kiro_crew.deploy.engine` | `engine`, `profiles`; `_checked`, `_harden_bucket` | The single AWS CLI chokepoint every S3 / STS / Cost Explorer call goes through and bucket hardening; the profile registry's region pattern, default region and timestamp helper the accounts pane formats with (the registry itself is `ctx.aws_profiles`'s) | An AWS SDK seam (run an AWS CLI call under a named profile). The drive's hardening has one: `ctx.aws_cli.harden_bucket` (level 51), used when the gateway offers it |
+| `kiro_crew.deploy`, `kiro_crew.deploy.engine` | `engine`; `_checked`, `_harden_bucket` | The single AWS CLI chokepoint every S3 / STS / Cost Explorer call goes through and bucket hardening (the profile registry is `ctx.aws_profiles`'s, and its region pattern, default region and timestamp helper are the app's own copies, below) | An AWS SDK seam (run an AWS CLI call under a named profile). The drive's hardening has one: `ctx.aws_cli.harden_bucket` (level 51), used when the gateway offers it |
 | `kiro_crew.aws_consent` | module | The paid-service consent gate (`refuse_and_log`, `probe_identity`, `GATED_SERVICES`) every handler runs before reaching AWS | A consent seam for an app's own paid services |
 | `kiro_crew.dashboard.handlers._shared` | `_is_restricted_session` | The restricted-session refusal every write runs | A public restricted-session predicate on the context |
 | `kiro_crew.snapshot`, `kiro_crew.snapshot_redact` | `snapshot_main`, module | The snapshot engine the backup archives, and its redaction | A backup seam |
@@ -149,14 +151,31 @@ with a refusing stand-in when the gateway lacks it.
 | `kiro_crew.identity_stores`, `kiro_crew.config.paths`, `kiro_crew.history` | `_store_write_time`, `state_db_candidates`; `data_home`, `kiro_sessions_dir`; `SESSIONS_DIR_NAME` | Where the sessions archive finds the transcripts and conversation stores | The backup seam |
 | `kiro_crew.sandbox` | `carveout_shadowed_by_foreign_mask`, `crew_home_visible_spellings` | Whether a backed-up path is masked from agents, so a restore never writes where an agent can read | A sandbox-policy read seam |
 | `kiro_crew.platform.context` | `redact_log_via_context` | The log redaction of the sessions archive's conversation export | The host-exports seam (`ctx.host_exports.sessions`), which takes the conversation reads and their log lines with it |
-| `kiro_crew.apps.seams` | module | The registry the three core seams are registered on | (public by documentation; private by module path) |
-| `kiro_crew.apps.manager` | `app_data_dir` | `ctx.data_dir` before a context is bound (an import-time read) | (none needed once every read is in a hook) |
-| `kiro_crew.platform_compat`, `kiro_crew.loop_lock`, `kiro_crew._sqlite_compat`, `kiro_crew._facade_mirror`, `kiro_crew.dashboard.body_numbers` | module; `LoopBoundLock`; `sqlite3`; module; `body_int` | The staging cutter's pin and chmod helpers and the archive inputs' no-reparse reads (`platform_compat` as a module), and lock and body helpers with no policy | The staging cutter goes with `ctx.aws_cli.staging`; the rest the backend SDK names or the app restates |
+| `kiro_crew.apps.seams` | module | The registry the two core seams are registered on | (public by documentation; private by module path) |
+| `kiro_crew.platform_compat`, `kiro_crew._sqlite_compat` | module; `sqlite3` | The staging cutter's pin and chmod helpers and the archive inputs' no-reparse reads (`platform_compat` as a module), and the SQLite module the sessions archive reads kiro-cli's stores with | The staging cutter goes with `ctx.aws_cli.staging`, the store reads with `ctx.host_exports`; the rest the backend SDK names |
 
 `crew/` is not in the table. Its runtime (`crew/runtime/container/`) is the container
 image's own program and imports Kiro Crew as a library on purpose, as it did in the
 wheel. The bundle that image copies in is written by Kiro Crew's own `kirocrew
 crew-bundle`; this repository carries no bundle builder.
+
+### Copied from Kiro Crew
+
+What the built-in took from Kiro Crew that is plain data, or a helper with no policy of
+its own, is the app's own copy, so it is not in the table above.
+`tests/test_copied_host_values.py` holds each copy equal to the pinned Kiro Crew's: the
+data by value, the TLS-only statement byte for byte as the drive serializes it into the
+bucket policy, the facade mirror as code, and every other helper by its answers on the
+same inputs (the stderr trim apart, as its row says). When that test fails, Kiro Crew changed the original, and the copy follows.
+
+| Copy | Kiro Crew original |
+|---|---|
+| `backend/aws_values.py`: `SERVICE_S3`, `SERVICE_COST_EXPLORER`, `PROFILE_RE`, `credential_source` | `aws_consent`: `SERVICE_S3`, `SERVICE_COST_EXPLORER`, `_PROFILE_RE`, `credential_source` |
+| `backend/aws_values.py`: `REGION_RE`, `now_iso` | `deploy.profiles`: `_REGION_RE`, `now_iso` |
+| `backend/aws_values.py`: `DEFAULT_REGION`, `TAG_MANAGED`, `DENY_INSECURE_TRANSPORT_SID`, `deny_insecure_transport_statement`, `trimmed_stderr` | `deploy.engine`: `DEFAULT_REGION` (also `deploy.profiles.DEFAULT_REGION`), `TAG_MANAGED`, `DENY_INSECURE_TRANSPORT_SID`, `deny_insecure_transport_statement`, `_trimmed_stderr`. The copy scrubs with the backend SDK's `scrub_outbound`, read at call time, before it trims, and answers the gateway's withheld placeholder when the scrub raises, so each caller still raises its `AWSError`. Its test compares it with the engine's on text with nothing to remove, and on a credential checks it removes what the engine removes, before the cut |
+| `backend/_facade_mirror.py` | `_facade_mirror`, the same code below the module docstring |
+| `backend/loop_lock.py` | `loop_lock.LoopBoundLock`, apart from one warning's wording |
+| `backend/body_numbers.py` | `dashboard.body_numbers.body_int` |
 
 ## The crew tree
 
@@ -200,7 +219,8 @@ the page imported is replaced under `ui/src/host/`:
 | `test/test_core_aws_control_decoupling.py` | (stays in Kiro Crew) | It checks that core does not import the app. |
 | `src/.../aws_control/tests/test_aws_control_windows.py` | `tests/test_aws_control_windows.py` | Reads this repository's manifest; the discovery case serializes the parsed manifest instead of built-in discovery. |
 | `crew/runtime/container_tests/` | same path | The path fix above. The container suite runs in its own CI job with the image's dependencies and `CREW_CONTAINER_TESTS_REQUIRED=1`, as Kiro Crew's lane did. |
-| (none) | `tests/test_no_host_imports.py`, `tests/test_manifest_contract.py`, `tests/test_external_seams.py` | No `kiro_crew` import outside the shim and the table pinned; the manifest's parity with the built-in, the bundle's imports, hooks that resolve, no model id; the route records, the lifecycle and owner gates, `ctx.job`, `ctx.audit`, the seam registration, and the consent card's exact entry. |
+| (none) | `tests/test_no_host_imports.py`, `tests/test_manifest_contract.py`, `tests/test_external_seams.py` | No `kiro_crew` import outside the shim and the table pinned; the manifest's parity with the built-in, the bundle's imports, hooks that resolve, no model id; the route records, the lifecycle and owner gates, `ctx.job`, `ctx.audit`, `ctx.data_dir`, the seam registration, and the consent card's exact entry. |
+| (none) | `tests/test_copied_host_values.py` | Every value and helper the app copies from Kiro Crew equals the pinned Kiro Crew's. The stderr trim test in `tests/test_aws_control_app_hardening.py` calls the app's copy. |
 | `website/src/apps/aws-control/*.test.*` and the three `website/src/test/DrivePage.*` suites | `ui/tests/` | Run by vitest against stand-ins for the host SDK (`ui/tests/stubs/`). The preview suite asserts this page's renderer (fenced code to the host's markdown renderer, HTML shown as source, JSON pretty-printed) where the built-in's asserted the dashboard's viewers; the error-surface suite asserts the report the page hands the host's notice; the two `msw` suites use a local server. |
 | (none) | `ui/tests/hostAdapters.test.tsx` | Sub-routes on each mount, the consent calls' paths and their two services, the menu, the built-in's view-state key and query namespace, the catalogs' fallback. |
 
@@ -235,15 +255,16 @@ the UI suite 450. All run offline.
      (`test_docker_wheel_layer_contract.py`, `test_docker_kas_bundle.py`) that load this
      app's planner for its Dockerfile reader.
 3. **Core features served by this app's seams.** The MicroVM lane's image recipe
-   (`crew_runtime`), the consent cards' and the composer's account policy
-   (`aws_account_policy`) and the MicroVM control calls' secret staging
-   (`transfer_staging`) ask seams this app registers from `on_startup`, so only in the
+   (`crew_runtime`) and the consent cards' and the composer's account policy
+   (`aws_account_policy`) ask seams this app registers from `on_startup`, so only in the
    gateway process and only while the app is enabled. The built-in's `seams.py` answered
    in every process and whether or not the app was on (its default is off). While the
    wheel still ships the built-in, its providers still answer wherever this copy has
    not registered; once the built-in is removed, a CLI process or a host with the app
-   off gets `None` from all three. Removing the built-in needs a seam that registers
+   off gets `None` from both. Removing the built-in needs a seam that registers
    providers for an installed app independent of its enabled state and of the process.
+   The built-in's third seam, `transfer_staging`, is no longer asked: core stages the
+   MicroVM control calls' secrets in its own directory.
 4. **The crew image producers assume a Kiro Crew checkout.**
    `crew/scripts/build_crew_base_image.sh` resolves the repository root seven levels up
    and builds the gateway wheel from it; `crew/scripts/crew_image_build_plan.py` names
