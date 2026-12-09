@@ -1,8 +1,8 @@
 """Shared helpers for the ``test_aws_control_app*`` tests.
 
 The route table builder, the mocked owner request and its payload reader, the guarded-surface
-patches, the gateway's refusal type, and the autouse account-snapshot reset that every part
-runs under.
+patches, the gateway's refusal type and a scripted ``ctx.aws_cli``, and the autouse
+account-snapshot reset that every part runs under.
 """
 
 from __future__ import annotations
@@ -29,6 +29,21 @@ class _GatewayRefused(PermissionError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+def _scripted_gateway(aws: mock.Mock):
+    """Patch the test context's ``ctx.aws_cli`` with *aws*, keeping its identity probe.
+
+    *aws* scripts the calls a test is about (``authorize``, ``harden_bucket``, its
+    ``Refused``). Every drive route first checks the account through
+    ``ctx.aws_cli.probe_identity``, so that stays the test gateway's own, which asks
+    the probe :func:`_enabled_owner_env` patches.
+    """
+    from backend import _host
+
+    ctx = _host.context()
+    aws.probe_identity = ctx.aws_cli.probe_identity
+    return mock.patch.object(ctx, "aws_cli", aws)
 
 
 def _registered() -> dict[tuple[str, str], object]:

@@ -987,6 +987,7 @@ class TestBootstrapReauthorizes:
             mock.patch.object(routes_mod, "_consent", side_effect=_consent),
             mock.patch.object(routes_mod, "_drive_bucket", AsyncMock(return_value="")),
             mock.patch.object(routes_mod.storage_mod, "create_drive") as create,
+            mock.patch.object(routes_mod, "_audit") as audit,
         ):
             resp = asyncio.run(
                 handlers[("POST", "/drive/{account}/bootstrap")](  # type: ignore[operator]
@@ -996,6 +997,7 @@ class TestBootstrapReauthorizes:
         assert resp.status == 403
         assert _payload(resp)["code"] == "aws_consent_required"
         create.assert_not_called()
+        assert _denial(audit, "aws_consent_required") == "drive_bootstrap"
 
     def test_a_stable_connection_still_creates(self):
         handlers = _registered()

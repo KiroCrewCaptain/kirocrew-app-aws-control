@@ -589,7 +589,7 @@ class TestEveryTerminalSweepStateReachesTheStatusRead:
         backup.clear_stop()
         drive.rows = _archives(backup.KIND_SNAPSHOT, ["01", "02", "03"])
         monkeypatch.setattr(
-            "kiro_crew.deploy.engine._checked",
+            "backend._host._checked",
             lambda *a, **k: json.dumps({"Account": ACCOUNT}),
         )
         monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda name: True)
@@ -626,7 +626,7 @@ class TestEveryTerminalSweepStateReachesTheStatusRead:
         backup.clear_stop()
         drive.rows = _archives(backup.KIND_SNAPSHOT, ["01", "02", "03"])
         monkeypatch.setattr(
-            "kiro_crew.deploy.engine._checked",
+            "backend._host._checked",
             lambda *a, **k: json.dumps({"Account": ACCOUNT}),
         )
         enabled = {"on": True}

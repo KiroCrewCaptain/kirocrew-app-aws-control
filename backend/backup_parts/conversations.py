@@ -376,8 +376,8 @@ def _conversation_scratch_parent() -> Path:
 
     ``app_data_dir(APP_NAME)`` is masked from agent sandboxes as a whole directory
     (``sandbox._CREW_HIDDEN_LEAVES`` carries ``apps/aws-control/data``), and it is the
-    STRICTER of the two masked roots this app has: the sibling ``aws-control-staging``
-    is deliberately granted to the AWS CLI spawn, and this scratch file is read only by
+    STRICTER of the two masked roots this app uses: the gateway's transfer staging root
+    is deliberately opened to the AWS CLI spawn, and this scratch file is read only by
     this process, so it has no reason to be reachable from that child.
 
     Guarded exactly as :func:`restore_archive`'s staging is, and for the same reasons a

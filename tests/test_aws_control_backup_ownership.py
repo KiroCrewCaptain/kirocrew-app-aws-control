@@ -175,8 +175,9 @@ class TestInstallFoldersReasonAboutAbsence:
     def _folders(self, monkeypatch, out):
         calls = []
 
-        def fake_checked(argv, profile, *, action, timeout):
+        def fake_checked(argv, profile, *, action, timeout, region=""):
             calls.append((argv, profile, action, timeout))
+            assert region == "us-east-1", "the listing runs in the drive's region"
             return out
 
         monkeypatch.setattr(backup, "_checked", fake_checked)

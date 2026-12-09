@@ -48,9 +48,9 @@ _PUSH_TIMEOUT_SECS = 3600
 
 
 #: Wall clock allowed for the authorization that runs inside the state lock: the
-#: STS identity check is bounded by ``deploy.engine._checked``'s own 30s default,
-#: and this leaves the same again for the local consent and app-enabled reads
-#: that follow it.
+#: STS identity check is bounded by the CLI call's own 30s default, and this leaves
+#: the same again for the gateway's consent check (its live probe is bounded at 15s)
+#: and the local app-enabled reads that follow it.
 _AUTHORIZE_TIMEOUT_SECS = 60
 
 

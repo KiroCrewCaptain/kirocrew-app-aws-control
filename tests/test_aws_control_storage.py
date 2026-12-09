@@ -2,8 +2,8 @@
 
 Pins the contracts ``storage.py`` calls load-bearing: bucket hardening ORDER, key
 validation, presign expiry clamping, section prefixing, and every branch that
-REFUSES. Tests patch ``storage._checked`` / ``storage.engine.run_aws`` and assert on
-the AWS CLI argv.
+REFUSES. Tests patch ``storage._checked`` / ``storage.run_aws`` (the gateway's
+``ctx.aws_cli`` checked and run) and assert on the AWS CLI argv.
 """
 
 from __future__ import annotations
@@ -14,30 +14,31 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
-from kiro_crew import sandbox
 from backend import storage
 from kiro_crew.deploy import engine
 from kiro_crew.deploy.engine import AWSError
 from kiro_crew.testing.synthetic_credentials import aws_secret
 
 
-@contextlib.contextmanager
-def _crew_home_pinned_to(parent_dir: Path):
-    """Build the sandbox mask universe from *parent_dir*, not the real home.
+#: The staging handle a test hands ``put_file`` while ``_checked`` is patched: only its
+#: identity reaches the stand-in.
+_STAGED = SimpleNamespace(path="", dir_fd=-1)
 
-    The temp root can sit INSIDE the real crew home (under KIROCREW_SCRATCH), where
-    the shadow guard would refuse a layout production never has. The guard itself
-    still runs for real.
-    """
-    with (
-        mock.patch.object(sandbox.Path, "home", staticmethod(lambda: parent_dir)),
-        mock.patch.dict(os.environ, {"KIROCREW_HOME": str(parent_dir / "crew")}),
-    ):
-        yield
+
+def _lands_object(data: bytes = b"", out: str = ""):
+    """A ``_checked`` stand-in for ``get-object``: the object lands at the argv's last
+    element, the outfile inside the call's staging directory, as the CLI writes it."""
+
+    def checked(args, profile, **_kwargs):
+        Path(args[-1]).write_bytes(data)
+        return out
+
+    return checked
 
 
 # Section prefixing — a raw prefix must never cross the HTTP boundary, so the
@@ -85,7 +86,7 @@ class TestFindDrive:
             mock.patch.object(storage, "_checked", return_value=payload),
             # head-bucket confirming the owner: discovery now asks S3 whose bucket
             # this is before handing the name back.
-            mock.patch.object(storage.engine, "run_aws", return_value=(0, "", "")),
+            mock.patch.object(storage, "run_aws", return_value=(0, "", "")),
         ):
             assert storage.find_drive("p", "us-east-1", account="111122223333") == name
 
@@ -98,7 +99,7 @@ class TestFindDrive:
         with (
             mock.patch.object(storage, "_checked", return_value=payload),
             mock.patch.object(
-                storage.engine, "run_aws", return_value=(1, "", "An error occurred (403)")
+                storage, "run_aws", return_value=(1, "", "An error occurred (403)")
             ),
         ):
             with pytest.raises(storage.AWSError) as exc:
@@ -110,7 +111,7 @@ class TestFindDrive:
         payload = json.dumps({"ResourceTagMappingList": [{"ResourceARN": f"arn:aws:s3:::{name}"}]})
         with (
             mock.patch.object(storage, "_checked", return_value=payload),
-            mock.patch.object(storage.engine, "run_aws", return_value=(0, "", "")) as probe,
+            mock.patch.object(storage, "run_aws", return_value=(0, "", "")) as probe,
         ):
             storage.find_drive("p", "us-east-1", account="111122223333")
         argv = probe.call_args.args[0]
@@ -130,7 +131,7 @@ class TestFindDrive:
         with (
             mock.patch.object(storage, "_checked", return_value=payload),
             mock.patch.object(
-                storage.engine, "run_aws", return_value=(1, "", f"{noise}{secret} denied")
+                storage, "run_aws", return_value=(1, "", f"{noise}{secret} denied")
             ),
         ):
             with pytest.raises(storage.AWSError) as exc:
@@ -147,12 +148,13 @@ class TestFindDrive:
             assert storage.find_drive("p", "us-east-1", account="111122223333") is None
 
     def test_empty_region_falls_back_to_the_engine_default(self):
-        # The region flag is always sent; an empty region must resolve to the
-        # engine default rather than an empty argv value.
+        # The search always names a region; an empty region must resolve to the
+        # engine default rather than an empty one, which the gateway would read as
+        # the profile's own.
         seen: dict[str, str] = {}
 
-        def checked(args, profile, *, action, timeout=30):
-            seen["region"] = args[args.index("--region") + 1]
+        def checked(args, profile, *, action, timeout=30, region="", staging=None):
+            seen["region"] = region
             return json.dumps({"ResourceTagMappingList": []})
 
         with mock.patch.object(storage, "_checked", side_effect=checked):
@@ -165,7 +167,7 @@ class TestFindDrive:
         # tag could be adopted as the mutation target.
         seen: dict[str, list] = {}
 
-        def checked(args, profile, *, action, timeout=30):
+        def checked(args, profile, *, action, timeout=30, region="", staging=None):
             seen["args"] = args
             return json.dumps({"ResourceTagMappingList": []})
 
@@ -181,76 +183,164 @@ class TestFindDrive:
 # discoverable, so everything must hold BEFORE the tags land.
 
 
+class _GatewayAwsCli:
+    """``ctx.aws_cli`` as a level-51 gateway offers it, recording each call.
+
+    ``calls`` holds ``(kind, argv)`` for every ``run`` and ``checked`` and
+    ``("harden_bucket", bucket)``; ``seen`` holds ``(profile, region, consent)`` of
+    every ``run`` and ``checked``. ``head-bucket`` answers ``owner``; any other ``run``
+    answers *run_effect* when given, else success.
+    """
+
+    class Refused(PermissionError):
+        """``ctx.aws_cli.Refused``: nothing of the refused call ran."""
+
+        def __init__(self, reason: str) -> None:
+            super().__init__(reason)
+            self.reason = reason
+
+    def __init__(
+        self,
+        calls: list,
+        harden_error: Exception | None = None,
+        *,
+        owner: tuple[int, str] = (0, ""),
+        run_effect=None,
+    ) -> None:
+        self.calls = calls
+        self.seen: list[tuple[str, str, object]] = []
+        self.harden_error = harden_error
+        self.owner = owner
+        self.run_effect = run_effect
+
+    def run(self, args, profile, timeout=30, *, region="", staging=None, consent=None):
+        self.calls.append(("run", list(args)))
+        self.seen.append((profile, region, consent))
+        if list(args[:2]) == ["s3api", "head-bucket"]:
+            rc, err = self.owner
+            return rc, "", err
+        if self.run_effect is not None:
+            return self.run_effect(list(args))
+        return 0, "", ""
+
+    def checked(
+        self, args, profile, *, action, timeout=30, region="", staging=None, consent=None
+    ):
+        self.calls.append(("checked", list(args)))
+        self.seen.append((profile, region, consent))
+        return ""
+
+    def harden_bucket(self, bucket):
+        self.calls.append(("harden_bucket", bucket))
+        if self.harden_error is not None:
+            raise self.harden_error
+        return ("s3:PutBucketVersioning", "s3:PutBucketTagging")
+
+
+@contextlib.contextmanager
+def _gateway(aws: _GatewayAwsCli, region: str, profile: str = "p"):
+    """*aws* is the bound ``ctx.aws_cli``, and the S3 ticket a route's check kept is held."""
+    from backend import _host
+
+    ticket = SimpleNamespace(service="s3", profile=profile, region=region)
+    with mock.patch.object(_host.context(), "aws_cli", aws), _host.consent_scope():
+        _host._hold("s3", ticket)
+        yield ticket
+
+
 class TestCreateDrive:
-    def _run_create(self, region: str, owner_rc: int = 0, owner_err: str = ""):
-        """Drive create_drive with instrumented _checked/_harden_bucket/run_aws
-        and return the ordered list of (kind, args) the engine saw."""
+    """The gateway's ``ctx.aws_cli`` makes and locks down the drive bucket.
+
+    The app creates the bucket, asks S3 whose it is, writes the TLS-only policy, and
+    then hands the bucket to ``harden_bucket`` (App Kit level 51), whose steps end with
+    the discovery tags. The app never tags the bucket or turns on versioning itself.
+    """
+
+    BUCKET = "kirocrew-drive-0123456789ab"
+
+    def _run_create(
+        self,
+        region: str,
+        owner_rc: int = 0,
+        owner_err: str = "",
+        harden_error: Exception | None = None,
+        run_effect=None,
+    ):
+        """Run create_drive through the gateway fake; ``(bucket, calls, aws, ticket)``."""
         calls: list[tuple[str, object]] = []
-
-        def checked(args, profile, *, action, timeout=30):
-            calls.append(("checked", args))
-            return ""
-
-        def harden(bucket, profile, tagset):
-            calls.append(("harden", (bucket, tagset)))
-
-        def run_aws(args, profile, timeout=30):
-            calls.append(("run_aws", args))
-            return owner_rc, "", owner_err
-
-        with (
-            mock.patch.object(storage, "_checked", side_effect=checked),
-            mock.patch.object(storage, "_harden_bucket", side_effect=harden),
-            mock.patch.object(storage.engine, "run_aws", side_effect=run_aws),
-        ):
+        aws = _GatewayAwsCli(
+            calls, harden_error, owner=(owner_rc, owner_err), run_effect=run_effect
+        )
+        with _gateway(aws, region) as ticket:
             bucket = storage.create_drive("p", region, "123456789012")
-        return bucket, calls
+        return bucket, calls, aws, ticket
 
-    def test_versioning_is_enabled_before_hardening_tags_land(self):
-        # Order contract: create-bucket, then the ownership assertion, then
-        # put-bucket-versioning, then _harden_bucket (which writes the discovery
-        # tags LAST). A crash after tags but before versioning would leave a
-        # discoverable drive that silently loses overwrite history — this pins
-        # that it cannot happen.
-        bucket, calls = self._run_create("us-west-2")
-        kinds = [c[0] for c in calls]
-        assert kinds == ["checked", "run_aws", "checked", "run_aws", "checked", "harden"]
+    def test_the_gateway_creates_the_bucket_and_hardens_it_last(self):
+        # Order contract: create-bucket, then the ownership assertion, then the TLS-only
+        # policy, then the gateway's hardening (versioning first, the discovery tags
+        # LAST). Tags are what make the bucket discoverable, so everything a discovered
+        # drive promises must already hold by the time they land.
+        bucket, calls, _aws, _ticket = self._run_create("us-west-2")
+        kinds = [k for k, _a in calls]
+        assert kinds == ["checked", "run", "run", "checked", "harden_bucket"]
+        assert calls[0][1] == [
+            "s3api",
+            "create-bucket",
+            "--bucket",
+            bucket,
+            "--create-bucket-configuration",
+            "LocationConstraint=us-west-2",
+        ]
+        assert calls[1][1][:2] == ["s3api", "head-bucket"], "the owner check comes first"
+        assert calls[3][1][:2] == ["s3api", "put-bucket-policy"], "then the TLS-only policy"
+        assert calls[-1] == ("harden_bucket", bucket)
 
-        create_args = calls[0][1]
-        assert create_args[:2] == ["s3api", "create-bucket"]
-        assert create_args[create_args.index("--bucket") + 1] == bucket
+    def test_every_paid_call_runs_on_the_kept_ticket_in_the_drive_region(self):
+        # The route's consent check kept the S3 ticket; the create and every call
+        # after it carry that ticket, and the drive's region, to the gateway.
+        _bucket, _calls, aws, ticket = self._run_create("us-west-2")
+        assert aws.seen and all(seen == ("p", "us-west-2", ticket) for seen in aws.seen)
 
-        versioning_args = calls[2][1]
-        assert versioning_args[:2] == ["s3api", "put-bucket-versioning"]
-        assert "Status=Enabled" in versioning_args
+    def test_the_gateways_tags_are_the_ones_discovery_requires(self):
+        # The tags the hardening writes carry BOTH discovery tags -- this is what a
+        # later find_drive() will require.
+        from kiro_crew.apps import aws_cli_harden
 
-        # The tags handed to hardening carry BOTH discovery tags — this is what
-        # a later find_drive() will require.
-        _bucket, tagset = calls[-1][1]
-        assert f"Key={engine.TAG_MANAGED},Value=true" in tagset
-        assert f"Key={storage.TAG_DRIVE},Value={storage.DRIVE_ID}" in tagset
+        assert f"Key={engine.TAG_MANAGED},Value=true" in aws_cli_harden.TAGSET
+        assert f"Key={storage.TAG_DRIVE},Value={storage.DRIVE_ID}" in aws_cli_harden.TAGSET
+
+    def test_no_versioning_or_tagging_runs_outside_the_gateways_hardening(self):
+        _bucket, calls, _aws, _ticket = self._run_create("us-west-2")
+        assert not any(
+            k in ("checked", "run")
+            and a[:2] in (["s3api", "put-bucket-versioning"], ["s3api", "put-bucket-tagging"])
+            for k, a in calls
+        )
 
     def test_ownership_is_asserted_before_the_bucket_becomes_a_drive(self):
         # create-bucket runs in a fresh CLI process that resolves the profile
         # itself, so a matching triple in the caller cannot promise which account
         # the bucket landed in. The only way to know is to ask about the bucket.
-        _bucket, calls = self._run_create("us-west-2")
-        head = next(a for k, a in calls if k == "run_aws")
+        _bucket, calls, _aws, _ticket = self._run_create("us-west-2")
+        head = next(a for k, a in calls if k == "run")
         assert head[:2] == ["s3api", "head-bucket"]
         assert head[head.index("--expected-bucket-owner") + 1] == "123456789012"
-        # It must come before the tags that make the bucket discoverable.
+        # It must come before the hardening, whose last step writes the tags.
         kinds = [c[0] for c in calls]
-        assert kinds.index("run_aws") < kinds.index("harden")
+        assert kinds.index("run") < kinds.index("harden_bucket")
 
     def test_a_bucket_in_an_unconfirmed_account_never_becomes_a_drive(self):
         # 403 from head-bucket means the bucket is not owned by the verified
         # account. Nothing may be tagged (tags are what discovery finds) and the
         # call must fail rather than hand back a drive.
-        with pytest.raises(storage.AWSError) as exc:
-            self._run_create("us-west-2", owner_rc=1, owner_err="An error occurred (403)")
+        calls: list[tuple[str, object]] = []
+        aws = _GatewayAwsCli(calls, owner=(1, "An error occurred (403)"))
+        with _gateway(aws, "us-west-2"), pytest.raises(storage.AWSError) as exc:
+            storage.create_drive("p", "us-west-2", "123456789012")
         assert "123456789012" in str(exc.value)
         # The bucket name is surfaced so the owner can remove the orphan.
         assert "kirocrew-drive-" in str(exc.value)
+        assert not any(k == "harden_bucket" for k, _a in calls)
 
     def test_an_ambiguous_ownership_answer_is_treated_as_a_mismatch(self):
         # A throttle leaves us unable to say which account this is; tagging it
@@ -263,29 +353,23 @@ class TestCreateDrive:
         # an account we just failed to identify, and it is not needed — an
         # untagged bucket is not a drive and never receives an object.
         calls: list[tuple[str, object]] = []
-
-        def checked(args, profile, *, action, timeout=30):
-            calls.append(("checked", args))
-            return ""
-
-        with (
-            mock.patch.object(storage, "_checked", side_effect=checked),
-            mock.patch.object(storage, "_harden_bucket"),
-            mock.patch.object(storage.engine, "run_aws", return_value=(1, "", "403")),
-            pytest.raises(storage.AWSError),
-        ):
+        aws = _GatewayAwsCli(calls, owner=(1, "403"))
+        with _gateway(aws, "us-west-2"), pytest.raises(storage.AWSError):
             storage.create_drive("p", "us-west-2", "123456789012")
         assert not any("delete-bucket" in str(a) for _k, a in calls)
 
-    def test_us_east_1_omits_the_location_constraint(self):
-        # us-east-1 is the API's implicit home region; sending a
-        # LocationConstraint for it is an error S3 rejects.
-        _bucket, calls = self._run_create("us-east-1")
+    def test_the_create_names_no_region_and_us_east_1_no_location(self):
+        # us-east-1 is the API's implicit home region; sending a LocationConstraint
+        # for it is an error S3 rejects. The gateway appends the ticket's region
+        # itself and refuses a `--region`.
+        _bucket, calls, aws, _ticket = self._run_create("us-east-1")
         create_args = calls[0][1]
+        assert "--region" not in create_args
         assert "--create-bucket-configuration" not in create_args
+        assert aws.seen[0][1] == "us-east-1"
 
     def test_non_home_region_sends_a_location_constraint(self):
-        _bucket, calls = self._run_create("eu-central-1")
+        _bucket, calls, _aws, _ticket = self._run_create("eu-central-1")
         create_args = calls[0][1]
         assert "--create-bucket-configuration" in create_args
         assert "LocationConstraint=eu-central-1" in create_args
@@ -296,11 +380,11 @@ class TestCreateDrive:
         )
 
     def test_a_new_drive_gets_a_tls_only_bucket_policy_before_its_tags(self):
-        # Before the discovery tags, so a drive that can be found already has it
-        # whenever the profile is allowed to write bucket policies.
-        bucket, calls = self._run_create("us-west-2")
+        # Before the hardening that writes the discovery tags, so a drive that can be
+        # found already has it whenever the profile is allowed to write bucket policies.
+        bucket, calls, _aws, _ticket = self._run_create("us-west-2")
         put = self._policy_put(calls)
-        assert calls.index(("checked", put)) < [c[0] for c in calls].index("harden")
+        assert calls.index(("checked", put)) < [c[0] for c in calls].index("harden_bucket")
         assert put[put.index("--expected-bucket-owner") + 1] == "123456789012"
         policy = json.loads(put[put.index("--policy") + 1])
         assert policy["Statement"] == [
@@ -317,147 +401,34 @@ class TestCreateDrive:
     @pytest.mark.parametrize("failure", ["denied", "timeout"])
     def test_a_failed_tls_policy_still_creates_the_drive(self, failure):
         # The recommended drive IAM tier has no bucket-policy rights, on purpose.
-        def run_aws(args, profile, timeout=30):
+        def run_effect(args):
             if args[:2] == ["s3api", "get-bucket-policy"]:
                 if failure == "timeout":
                     raise subprocess.TimeoutExpired("aws", 30)
                 return 255, "", "An error occurred (AccessDenied)"
             return 0, "", ""
 
-        calls: list[str] = []
-        with (
-            mock.patch.object(
-                storage, "_checked", side_effect=lambda a, p, **k: calls.append(a[1])
-            ),
-            mock.patch.object(
-                storage, "_harden_bucket", side_effect=lambda *a: calls.append("harden")
-            ),
-            mock.patch.object(storage.engine, "run_aws", side_effect=run_aws),
-        ):
-            bucket = storage.create_drive("p", "us-west-2", "123456789012")
+        bucket, calls, _aws, _ticket = self._run_create("us-west-2", run_effect=run_effect)
         assert bucket.startswith("kirocrew-drive-")
-        assert "put-bucket-policy" not in calls
-        assert calls[-1] == "harden"
+        assert not any(a[:2] == ["s3api", "put-bucket-policy"] for _k, a in calls)
+        assert calls[-1] == ("harden_bucket", bucket)
 
     def test_a_govcloud_drive_names_its_own_partition_in_the_policy(self):
-        bucket, calls = self._run_create("us-gov-west-1")
+        bucket, calls, _aws, _ticket = self._run_create("us-gov-west-1")
         put = self._policy_put(calls)
         policy = json.loads(put[put.index("--policy") + 1])
         assert policy["Statement"][0]["Resource"][0] == f"arn:aws-us-gov:s3:::{bucket}"
-
-
-class _GatewayAwsCli:
-    """``ctx.aws_cli`` as a level-51 gateway offers it, recording each call."""
-
-    class Refused(PermissionError):
-        """``ctx.aws_cli.Refused``: nothing of the refused call ran."""
-
-        def __init__(self, reason: str) -> None:
-            super().__init__(reason)
-            self.reason = reason
-
-    def __init__(self, calls: list, harden_error: Exception | None = None) -> None:
-        self.calls = calls
-        self.harden_error = harden_error
-
-    def checked(self, args, profile, *, action, consent=None, timeout=30):
-        self.calls.append(("aws.checked", (list(args), profile, action, consent)))
-        return ""
-
-    def harden_bucket(self, bucket):
-        self.calls.append(("aws.harden_bucket", bucket))
-        if self.harden_error is not None:
-            raise self.harden_error
-        return ("s3:PutBucketVersioning", "s3:PutBucketTagging")
-
-
-class TestCreateDriveThroughTheGateway:
-    """On a gateway with ``ctx.aws_cli.harden_bucket``, the gateway makes and locks
-    down the drive bucket; the private hardening and versioning are never called."""
-
-    TICKET = object()
-
-    def _run_create(self, region: str, harden_error: Exception | None = None):
-        calls: list[tuple[str, object]] = []
-        aws = _GatewayAwsCli(calls, harden_error)
-
-        def checked(args, profile, *, action, timeout=30):
-            calls.append(("checked", args))
-            return ""
-
-        def harden(*_args):
-            calls.append(("private harden", None))
-
-        def run_aws(args, profile, timeout=30):
-            calls.append(("run_aws", args))
-            return 0, "", ""
-
-        with (
-            mock.patch.object(storage, "_checked", side_effect=checked),
-            mock.patch.object(storage, "_harden_bucket", side_effect=harden),
-            mock.patch.object(storage.engine, "run_aws", side_effect=run_aws),
-        ):
-            bucket = storage.create_drive(
-                "p", region, "123456789012", aws=aws, consent=self.TICKET
-            )
-        return bucket, calls
-
-    def test_the_gateway_creates_the_bucket_and_hardens_it_last(self):
-        bucket, calls = self._run_create("us-west-2")
-        kinds = [k for k, _a in calls]
-        assert kinds == ["aws.checked", "run_aws", "run_aws", "checked", "aws.harden_bucket"]
-        args, profile, action, consent = calls[0][1]
-        assert args == [
-            "s3api",
-            "create-bucket",
-            "--bucket",
-            bucket,
-            "--create-bucket-configuration",
-            "LocationConstraint=us-west-2",
-        ]
-        assert (profile, action, consent) == ("p", "s3:CreateBucket", self.TICKET)
-        assert calls[1][1][:2] == ["s3api", "head-bucket"], "the owner check comes first"
-        assert calls[3][1][:2] == ["s3api", "put-bucket-policy"], "then the TLS-only policy"
-        assert calls[-1] == ("aws.harden_bucket", bucket)
-
-    def test_no_private_hardening_or_versioning_runs(self):
-        _bucket, calls = self._run_create("us-west-2")
-        assert ("private harden", None) not in calls
-        assert not any(
-            k == "checked" and a[:2] == ["s3api", "put-bucket-versioning"] for k, a in calls
-        )
-
-    def test_the_create_names_no_region_and_us_east_1_no_location(self):
-        # The gateway appends the ticket's region itself and refuses a `--region`.
-        _bucket, calls = self._run_create("us-east-1")
-        args = calls[0][1][0]
-        assert "--region" not in args and "--create-bucket-configuration" not in args
-
-    BUCKET = "kirocrew-drive-0123456789ab"
 
     def _create_failing(self, harden_error: Exception):
         """Run the create with a hardening that raises; ``(error, calls)``."""
         calls: list[tuple[str, object]] = []
         aws = _GatewayAwsCli(calls, harden_error)
-
-        def checked(args, profile, *, action, timeout=30):
-            calls.append(("checked", args))
-            return ""
-
-        def run_aws(args, profile, timeout=30):
-            calls.append(("run_aws", args))
-            return 0, "", ""
-
         with (
             mock.patch.object(storage, "new_bucket_name", return_value=self.BUCKET),
-            mock.patch.object(storage, "_checked", side_effect=checked),
-            mock.patch.object(
-                storage, "_harden_bucket", side_effect=lambda *a: calls.append(("private", a))
-            ),
-            mock.patch.object(storage.engine, "run_aws", side_effect=run_aws),
+            _gateway(aws, "us-west-2"),
             pytest.raises(AWSError) as raised,
         ):
-            storage.create_drive("p", "us-west-2", "123456789012", aws=aws, consent=self.TICKET)
+            storage.create_drive("p", "us-west-2", "123456789012")
         return raised.value, calls
 
     def test_a_failed_hardening_step_fails_the_create_naming_the_bucket(self):
@@ -492,10 +463,9 @@ class TestCreateDriveThroughTheGateway:
         """The app never tags the bucket itself and runs nothing after the hardening, so
         the bucket never carries the tags discovery requires."""
         _failed, calls = self._create_failing(error)
-        assert calls[-1] == ("aws.harden_bucket", self.BUCKET), "nothing ran after it"
-        assert not any(k == "private" for k, _a in calls)
+        assert calls[-1] == ("harden_bucket", self.BUCKET), "nothing ran after it"
         assert not any(
-            k in ("checked", "run_aws") and a[:2] == ["s3api", "put-bucket-tagging"]
+            k in ("checked", "run") and a[:2] == ["s3api", "put-bucket-tagging"]
             for k, a in calls
         )
 
@@ -506,13 +476,13 @@ class TestEnsureTlsOnlyPolicy:
     def _run(self, get_result):
         puts: list[list[str]] = []
 
-        def checked(args, profile, *, action, timeout=30):
+        def checked(args, profile, *, action, timeout=30, region="", staging=None):
             puts.append(args)
             return ""
 
         with (
             mock.patch.object(storage, "_checked", side_effect=checked),
-            mock.patch.object(storage.engine, "run_aws", return_value=get_result),
+            mock.patch.object(storage, "run_aws", return_value=get_result),
         ):
             storage.ensure_tls_only_policy("b", "p", "us-west-2", account="123456789012")
         return puts
@@ -607,7 +577,7 @@ class TestListSection:
         # "drive/photos/" so S3 only returns that folder's page.
         seen: dict[str, str] = {}
 
-        def checked(args, profile, *, action, timeout=30):
+        def checked(args, profile, *, action, timeout=30, region="", staging=None):
             seen["prefix"] = args[args.index("--prefix") + 1]
             return "{}"
 
@@ -784,7 +754,8 @@ class TestObjectIO:
         local.write_bytes(b"x")
         with mock.patch.object(storage, "_checked", return_value="{}") as checked:
             storage.put_file(
-                "p", "us-east-1", "b", "drive", "a.txt", str(local), account="111122223333"
+                "p", "us-east-1", "b", "drive", "a.txt", str(local), account="111122223333",
+                staging=_STAGED,
             )
         args, kwargs = checked.call_args.args, checked.call_args.kwargs
         argv = args[0]
@@ -794,6 +765,10 @@ class TestObjectIO:
         assert argv[argv.index("--body") + 1] == str(local)
         assert argv[argv.index("--expected-bucket-owner") + 1] == "111122223333"
         assert kwargs["action"] == "s3:PutObject"
+        # The body sits in the caller's live staging directory, the one place the
+        # gateway lets its CLI read one from, and the call names the drive's region.
+        assert kwargs["staging"] is _STAGED
+        assert kwargs["region"] == "us-east-1"
 
     def test_put_file_drops_an_over_long_version_id_rather_than_retaining_it(self, tmp_path):
         # The comment on `_MAX_VERSION_ID_LEN` claims every retained variable-length
@@ -806,7 +781,8 @@ class TestObjectIO:
         payload = json.dumps({"VersionId": "v" * (storage._MAX_VERSION_ID_LEN + 1)})
         with mock.patch.object(storage, "_checked", return_value=payload):
             version = storage.put_file(
-                "p", "us-east-1", "b", "drive", "a.txt", str(local), account="111122223333"
+                "p", "us-east-1", "b", "drive", "a.txt", str(local), account="111122223333",
+                staging=_STAGED,
             )
         # Absent, not truncated: a cut id names a DIFFERENT version while looking like
         # proof of ownership, and retention will not retire a key it has no version for.
@@ -820,7 +796,8 @@ class TestObjectIO:
         exact = "v" * storage._MAX_VERSION_ID_LEN
         with mock.patch.object(storage, "_checked", return_value=json.dumps({"VersionId": exact})):
             version = storage.put_file(
-                "p", "us-east-1", "b", "drive", "a.txt", str(local), account="111122223333"
+                "p", "us-east-1", "b", "drive", "a.txt", str(local), account="111122223333",
+                staging=_STAGED,
             )
         assert version == exact
 
@@ -832,7 +809,15 @@ class TestObjectIO:
         payload = json.dumps({"VersionId": "v-999"})
         with mock.patch.object(storage, "_checked", return_value=payload) as checked:
             version = storage.put_file(
-                "p", "r", "b", "drive", "a.txt", str(local), timeout=999, account="111122223333"
+                "p",
+                "r",
+                "b",
+                "drive",
+                "a.txt",
+                str(local),
+                timeout=999,
+                account="111122223333",
+                staging=_STAGED,
             )
         assert version == "v-999"
         assert checked.call_args.kwargs["timeout"] == 999
@@ -847,24 +832,40 @@ class TestObjectIO:
         with mock.patch.object(storage, "_checked", return_value="{}") as checked:
             with pytest.raises(storage.AWSError) as exc:
                 storage.put_file(
-                    "p", "r", "b", "backup", "k.tar.gz", str(local), account="111122223333"
+                    "p",
+                    "r",
+                    "b",
+                    "backup",
+                    "k.tar.gz",
+                    str(local),
+                    account="111122223333",
+                    staging=_STAGED,
                 )
         assert "owner-pinned" in str(exc.value)
         checked.assert_not_called()
 
     def test_get_file_is_owner_pinned_and_section_scoped(self, tmp_path):
-        with mock.patch.object(storage, "_checked", return_value="{}") as checked:
+        dest = tmp_path / "out"
+        with mock.patch.object(
+            storage, "_checked", side_effect=_lands_object(b"payload")
+        ) as checked:
             storage.get_file(
-                "p", "us-east-1", "b", "library", "a.txt", "/tmp/out", account="111122223333"
+                "p", "us-east-1", "b", "library", "a.txt", str(dest), account="111122223333"
             )
         argv = checked.call_args.args[0]
         assert argv[:2] == ["s3api", "get-object"]
         assert argv[argv.index("--bucket") + 1] == "b"
         assert argv[argv.index("--key") + 1] == "artifacts/a.txt"
         assert argv[argv.index("--expected-bucket-owner") + 1] == "111122223333"
-        # The outfile is positional and must stay last, after every option.
-        assert argv[-1] == "/tmp/out"
+        # The outfile is positional and must stay last, after every option. It is a
+        # name inside the call's staging directory, the one place the gateway lets its
+        # CLI write; the object is then moved onto the destination.
+        staged = checked.call_args.kwargs["staging"]
+        assert argv[-1] == os.path.join(str(staged.path), "object")
+        assert dest.read_bytes() == b"payload"
+        assert not Path(argv[-1]).exists(), "nothing of it outlives the call in staging"
         assert checked.call_args.kwargs["action"] == "s3:GetObject"
+        assert checked.call_args.kwargs["region"] == "us-east-1"
 
     def test_delete_key_writes_a_delete_object_call(self):
         # On the versioned bucket this is a delete MARKER, so the argv must be a
@@ -971,7 +972,7 @@ class TestDeletePrefix:
         calls: list[list] = []
         page_iter = iter(pages)
 
-        def checked(args, profile, *, action, timeout=30):
+        def checked(args, profile, *, action, timeout=30, region="", staging=None):
             calls.append(args)
             if args[1] == "list-objects-v2":
                 # The walk RE-LISTS after every round (no resume token), so it
@@ -1139,7 +1140,7 @@ class TestDeletePrefix:
         same = {"Contents": [{"Key": "drive/photos/a"}]}
         calls: list[list] = []
 
-        def checked(args, profile, *, action, timeout=30):
+        def checked(args, profile, *, action, timeout=30, region="", staging=None):
             calls.append(args)
             if args[1] == "list-objects-v2":
                 return json.dumps(same)
@@ -1182,7 +1183,7 @@ class TestObjectExists:
     def test_head_object_success_means_exists(self):
         # object_exists uses run_aws directly (not _checked) so a 404 head is a
         # normal False, never an exception the caller must catch.
-        with mock.patch.object(engine, "run_aws", return_value=(0, "", "")) as run:
+        with mock.patch.object(storage, "run_aws", return_value=(0, "", "")) as run:
             assert (
                 storage.object_exists("p", "r", "b", "drive", "a.txt", account="111122223333")
                 is True
@@ -1195,7 +1196,7 @@ class TestObjectExists:
         # A missing object heads with rc!=0 naming 404; presign relies on this
         # so a typo'd key can't mint a working-looking URL that 404s for the
         # recipient.
-        with mock.patch.object(engine, "run_aws", return_value=(255, "", "Not Found")):
+        with mock.patch.object(storage, "run_aws", return_value=(255, "", "Not Found")):
             assert (
                 storage.object_exists("p", "r", "b", "drive", "gone.txt", account="111122223333")
                 is False
@@ -1203,7 +1204,7 @@ class TestObjectExists:
 
     def test_404_stderr_means_missing(self):
         err = "An error occurred (404) when calling the HeadObject operation: Not Found"
-        with mock.patch.object(engine, "run_aws", return_value=(254, "", err)):
+        with mock.patch.object(storage, "run_aws", return_value=(254, "", err)):
             assert (
                 storage.object_exists("p", "r", "b", "drive", "gone.txt", account="111122223333")
                 is False
@@ -1215,7 +1216,7 @@ class TestObjectExists:
         # into "absent" would turn one failed HEAD into an overwrite plus a
         # source delete — so anything S3 did not answer 404 to must RAISE.
         err = "An error occurred (403) when calling the HeadObject operation: Forbidden"
-        with mock.patch.object(engine, "run_aws", return_value=(254, "", err)):
+        with mock.patch.object(storage, "run_aws", return_value=(254, "", err)):
             with pytest.raises(AWSError):
                 storage.object_exists("p", "r", "b", "drive", "a.txt", account="111122223333")
 
@@ -1223,19 +1224,19 @@ class TestObjectExists:
         # The download path reads ContentType off this, so the HEAD asks for
         # JSON and the parsed dict comes back whole.
         out = '{"ContentType": "application/pdf", "ContentLength": 5}'
-        with mock.patch.object(engine, "run_aws", return_value=(0, out, "")) as run:
+        with mock.patch.object(storage, "run_aws", return_value=(0, out, "")) as run:
             meta = storage.head_object_meta("p", "r", "b", "drive", "a.pdf", account="111122223333")
         assert meta == {"ContentType": "application/pdf", "ContentLength": 5}
         argv = run.call_args.args[0]
         assert argv[argv.index("--output") + 1] == "json"
 
     def test_head_object_meta_is_none_for_a_missing_key_and_empty_for_odd_output(self):
-        with mock.patch.object(engine, "run_aws", return_value=(254, "", "(404) Not Found")):
+        with mock.patch.object(storage, "run_aws", return_value=(254, "", "(404) Not Found")):
             assert storage.head_object_meta("p", "r", "b", "drive", "a", account="1") is None
         # A present object with unparseable output still reads as PRESENT -- the
         # absent/raise contract is object_exists's, and it must not flip on a
         # formatting hiccup.
-        with mock.patch.object(engine, "run_aws", return_value=(0, "not json", "")):
+        with mock.patch.object(storage, "run_aws", return_value=(0, "not json", "")):
             assert storage.head_object_meta("p", "r", "b", "drive", "a", account="1") == {}
 
 
@@ -1247,10 +1248,10 @@ class TestPresign:
     def _presign(self, expires_secs, out="https://example.com/signed\n"):
         seen: dict[str, str] = {}
 
-        def checked(args, profile, *, action, timeout=30):
+        def checked(args, profile, *, action, timeout=30, region="", staging=None):
             seen["expires"] = args[args.index("--expires-in") + 1]
             seen["uri"] = args[2]
-            seen["region"] = args[args.index("--region") + 1]
+            seen["region"] = region
             return out
 
         with mock.patch.object(storage, "_checked", side_effect=checked):
@@ -1276,8 +1277,8 @@ class TestPresign:
     def test_empty_region_falls_back_to_the_engine_default(self):
         seen: dict[str, str] = {}
 
-        def checked(args, profile, *, action, timeout=30):
-            seen["region"] = args[args.index("--region") + 1]
+        def checked(args, profile, *, action, timeout=30, region="", staging=None):
+            seen["region"] = region
             return "https://example.com/x"
 
         with mock.patch.object(storage, "_checked", side_effect=checked):
@@ -1361,7 +1362,9 @@ class TestPutFileContentType:
         local = tmp_path / "body"
         local.write_bytes(b"x")
         with mock.patch.object(storage, "_checked", return_value="{}") as checked:
-            storage.put_file("p", "us-east-1", "b", "drive", key, str(local), account="1")
+            storage.put_file(
+                "p", "us-east-1", "b", "drive", key, str(local), account="1", staging=_STAGED
+            )
         return checked.call_args.args[0]
 
     @pytest.mark.parametrize(
@@ -1405,7 +1408,7 @@ class TestPutFileContentType:
 
 
 class TestGetObjectHeadBytes:
-    def _run(self, body: bytes, meta: object, max_bytes: int = 1024, tmp_path=None, writer=None):
+    def _run(self, body: bytes, meta: object, max_bytes: int = 1024, writer=None):
         captured: dict = {}
 
         def fake_checked(argv, profile, **kwargs):
@@ -1422,29 +1425,18 @@ class TestGetObjectHeadBytes:
                     fh.write(body)
             return meta if isinstance(meta, str) else json.dumps(meta)
 
-        # The staging parent is the sandbox-hidden root under the REAL home;
-        # a test never touches that, so the seam points at a temp dir.
-        parent = tempfile.TemporaryDirectory() if tmp_path is None else None
-        parent_dir = Path(parent.name) if parent else Path(tmp_path)
-        captured["parent"] = parent_dir
-        try:
-            with (
-                mock.patch.object(storage, "_checked", side_effect=fake_checked),
-                mock.patch.object(storage, "_preview_staging_parent", return_value=parent_dir),
-                _crew_home_pinned_to(parent_dir),
-            ):
-                data, size = storage.get_object_head_bytes(
-                    "p",
-                    "us-east-1",
-                    "b",
-                    "drive",
-                    "a.txt",
-                    account="111122223333",
-                    max_bytes=max_bytes,
-                )
-        finally:
-            if parent:
-                parent.cleanup()
+        # The staging directory is the bound ``ctx.aws_cli``'s: the gateway's own pinned
+        # staging, under the test's data home.
+        with mock.patch.object(storage, "_checked", side_effect=fake_checked):
+            data, size = storage.get_object_head_bytes(
+                "p",
+                "us-east-1",
+                "b",
+                "drive",
+                "a.txt",
+                account="111122223333",
+                max_bytes=max_bytes,
+            )
         return data, size, captured
 
     def test_the_transfer_is_range_bounded_and_owner_pinned(self):
@@ -1460,6 +1452,7 @@ class TestGetObjectHeadBytes:
         # The size answer below is parsed from this response, so the format
         # cannot be left to the user's ~/.aws/config.
         assert argv[argv.index("--output") + 1] == "json"
+        assert cap["kwargs"]["region"] == "us-east-1"
 
     def test_the_full_size_comes_from_content_range(self):
         # ContentLength on a ranged GET is the WINDOW's length; only
@@ -1485,35 +1478,43 @@ class TestGetObjectHeadBytes:
         # The whole per-call directory goes, not just the file.
         assert not _os.path.exists(_os.path.dirname(cap["tmp"]))
 
-    def test_the_staging_file_lives_in_a_fresh_directory_under_the_hidden_root(self, tmp_path):
+    def test_the_staging_file_lives_in_a_fresh_directory_under_the_hidden_root(self):
         # Never a bare path in the shared temp dir: a same-UID watcher there can
         # swap the file for a link before the CLI opens it, and the CLI would
         # write the object through the link. The file is cut inside a fresh
-        # directory under the root every agent sandbox masks.
-        _data, _size, cap = self._run(b"head", {"ContentRange": "bytes 0-3/4"}, tmp_path=tmp_path)
+        # directory under the root every agent sandbox masks: the gateway's staging
+        # root, a TOP-LEVEL leaf of the data home, so there is no agent-writable
+        # directory between the fence and the root that could be renamed out from
+        # under a transfer.
+        from kiro_crew.config.paths import data_home
+        from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
+
+        _data, _size, cap = self._run(b"head", {"ContentRange": "bytes 0-3/4"})
         staged = Path(cap["tmp"])
-        assert staged.parent.parent == tmp_path
+        root = Path(os.path.realpath(data_home())) / STAGING_DIR_LEAF
+        assert Path(os.path.realpath(staged.parent.parent)) == root
+        assert "/" not in STAGING_DIR_LEAF
         assert staged.parent.name.startswith("drive-preview-")
         assert staged.name == "object"
 
-    def test_the_cli_spawn_is_granted_exactly_its_own_staging_directory(self, tmp_path):
+    def test_the_cli_call_names_exactly_its_own_staging_directory(self):
         # The mask that keeps the agent out would keep the sandboxed CLI out
-        # too, so the per-call directory -- and only that directory -- is named
-        # as visible for this one spawn.
-        _data, _size, cap = self._run(b"head", {"ContentRange": "bytes 0-3/4"}, tmp_path=tmp_path)
+        # too, so the call hands the gateway its per-call directory -- and only
+        # that directory -- which the gateway shows that one spawn.
+        _data, _size, cap = self._run(b"head", {"ContentRange": "bytes 0-3/4"})
         staged = Path(cap["tmp"])
-        assert cap["kwargs"]["extra_visible_dirs"] == (str(staged.parent),)
+        assert Path(cap["kwargs"]["staging"].path) == staged.parent
 
-    def test_the_destination_is_the_gateways_own_file_before_the_cli_runs(self, tmp_path):
+    def test_the_destination_is_the_gateways_own_file_before_the_cli_runs(self):
         # Identity pinning for the host with no sandbox mask (Windows): the
         # gateway creates the destination exclusively and holds it open, so the
         # CLI writes into a file that already belongs to the gateway and cannot
         # be swapped underneath it. The fake CLI sees it there.
-        data, _size, cap = self._run(b"head", {"ContentRange": "bytes 0-3/4"}, tmp_path=tmp_path)
+        data, _size, cap = self._run(b"head", {"ContentRange": "bytes 0-3/4"})
         assert cap["preexisting"] is True
         assert data == b"head"
 
-    def test_an_empty_object_reads_as_an_empty_preview_not_a_failure(self, tmp_path):
+    def test_an_empty_object_reads_as_an_empty_preview_not_a_failure(self):
         # A bytes=0-N range against a 0-byte object is unsatisfiable and S3
         # answers 416 InvalidRange -- the file is readable and simply empty.
         def refuse_range(_path):
@@ -1522,40 +1523,48 @@ class TestGetObjectHeadBytes:
                 "GetObject operation: The requested range is not satisfiable"
             )
 
-        data, size, cap = self._run(b"", {}, tmp_path=tmp_path, writer=refuse_range)
+        data, size, cap = self._run(b"", {}, writer=refuse_range)
         assert (data, size) == (b"", 0)
         # The staging directory is gone on this path too.
         assert not os.path.exists(os.path.dirname(cap["tmp"]))
 
-    def test_other_cli_failures_still_raise(self, tmp_path):
+    def test_other_cli_failures_still_raise(self):
         def deny(_path):
             raise AWSError("s3:GetObject failed: An error occurred (AccessDenied) ...")
 
         with pytest.raises(AWSError):
-            self._run(b"", {}, tmp_path=tmp_path, writer=deny)
+            self._run(b"", {}, writer=deny)
 
-    def test_the_root_and_the_call_directory_are_pinned_while_the_cli_runs(self, tmp_path):
+    def test_the_call_directory_is_pinned_while_the_cli_runs(self):
         # The file pin alone leaves the DIRECTORY swappable: rename it away and
         # plant a junction at its name before the create, and the CLI's path
-        # resolves into the planted target. Both directories are therefore held
-        # open -- root first, then the per-call directory -- for the whole call.
-        from kiro_crew import platform_compat
+        # resolves into the planted target. So the call runs inside the gateway's
+        # live staging block, whose directory is held open for the whole call.
+        from backend import _host
 
-        pinned: list[str] = []
-        real_pin = platform_compat.pin_directory
+        aws = _host.aws_cli()
+        held: dict = {}
 
-        def spy(path):
-            pinned.append(os.fspath(path))
-            return real_pin(path)
+        def fake_checked(argv, profile, **kwargs):
+            staged = kwargs["staging"]
+            held["live"] = staged in aws._live
+            if os.name == "posix":
+                held["same"] = os.path.samestat(
+                    os.fstat(staged.dir_fd), os.stat(os.path.dirname(argv[-1]))
+                )
+            with open(argv[-1], "wb") as fh:
+                fh.write(b"head")
+            return json.dumps({"ContentRange": "bytes 0-3/4"})
 
-        with mock.patch.object(storage.platform_compat, "pin_directory", side_effect=spy):
-            _data, _size, cap = self._run(
-                b"head", {"ContentRange": "bytes 0-3/4"}, tmp_path=tmp_path
+        with mock.patch.object(storage, "_checked", side_effect=fake_checked):
+            storage.get_object_head_bytes(
+                "p", "us-east-1", "b", "drive", "a.txt", account="111122223333", max_bytes=1024
             )
-        staged = Path(cap["tmp"])
-        assert pinned == [str(tmp_path), str(staged.parent)]
+        assert held["live"] is True
+        if os.name == "posix":
+            assert held["same"] is True
 
-    def test_a_destination_replaced_during_the_transfer_is_refused(self, tmp_path):
+    def test_a_destination_replaced_during_the_transfer_is_refused(self):
         # A CLI (or anything racing it) that lands the bytes in a DIFFERENT
         # file under the same name is caught by the identity check -- the bytes
         # in hand would otherwise be read from whatever now sits at the path.
@@ -1568,71 +1577,63 @@ class TestGetObjectHeadBytes:
 
         expected = ValueError if os.name == "posix" else PermissionError
         with pytest.raises(expected):
-            self._run(b"head", {"ContentRange": "bytes 0-3/4"}, tmp_path=tmp_path, writer=swap)
+            self._run(b"head", {"ContentRange": "bytes 0-3/4"}, writer=swap)
 
-    def test_a_destination_hard_linked_elsewhere_is_refused(self, tmp_path):
+    def test_a_destination_hard_linked_elsewhere_is_refused(self):
         # A second name on the staged file means something outside the fence
         # can read the object bytes after the staging directory is removed.
         def link_out(path):
             with open(path, "wb") as fh:
                 fh.write(b"head")
-            os.link(path, tmp_path / "leak")
+            os.link(path, os.path.join(os.path.dirname(path), "leak"))
 
         with pytest.raises(ValueError):
-            self._run(b"head", {"ContentRange": "bytes 0-3/4"}, tmp_path=tmp_path, writer=link_out)
+            self._run(b"head", {"ContentRange": "bytes 0-3/4"}, writer=link_out)
 
     def test_the_staging_root_is_fenced_on_both_the_tool_gate_and_the_sandbox(self):
         # Moving the staging root out of the fenced leaf would silently
         # re-open the link swap; the three spellings are pinned together.
         from kiro_crew import sandbox, security
+        from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
 
-        assert storage.STAGING_DIR_LEAF in security._CREW_SECRET_LEAVES
-        assert storage.STAGING_DIR_LEAF in sandbox._CREW_HIDDEN_LEAVES
+        assert STAGING_DIR_LEAF in security._CREW_SECRET_LEAVES
+        assert STAGING_DIR_LEAF in sandbox._CREW_HIDDEN_LEAVES
         # And created BEFORE any sandbox spawns: a mask binds over a name that
         # exists, so a root created lazily on first preview would be visible to
         # every sandbox already running.
-        assert storage.STAGING_DIR_LEAF in sandbox._CREW_PRECREATE_HIDDEN_DIR_LEAVES
-
-    def test_the_real_staging_root_sits_under_the_fenced_leaf(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(storage, "data_home", lambda: tmp_path)
-        parent = storage._preview_staging_parent()
-        assert parent == tmp_path / storage.STAGING_DIR_LEAF
-        assert parent.is_dir()
-        # A TOP-LEVEL leaf: its only ancestors are the data home and $HOME, so
-        # there is no agent-writable directory between the fence and the root
-        # that could be renamed out from under a transfer.
-        assert "/" not in storage.STAGING_DIR_LEAF
+        assert STAGING_DIR_LEAF in sandbox._CREW_PRECREATE_HIDDEN_DIR_LEAVES
 
     @pytest.mark.skipif(os.name != "posix", reason="symlinks need a privilege on Windows")
-    def test_a_link_planted_at_the_staging_root_is_refused(self, tmp_path, monkeypatch):
+    def test_a_link_planted_at_the_staging_root_is_refused(self, tmp_path):
         # A linked root puts every staged file outside the fence, which no
-        # per-file check can see -- so the root itself is checked first.
-        monkeypatch.setattr(storage, "data_home", lambda: tmp_path)
+        # per-file check can see -- so the root itself is refused, by the open
+        # that reaches it, before the CLI is asked for anything.
+        import shutil
+
+        from kiro_crew.config.paths import data_home
+        from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
+
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
-        os.symlink(elsewhere, tmp_path / storage.STAGING_DIR_LEAF)
-        with pytest.raises(ValueError):
-            storage._preview_staging_parent()
-
-    def test_run_aws_forwards_the_visible_dir_grant_to_the_sandbox(self, monkeypatch, tmp_path):
-        seen: dict = {}
-
-        def fake_wrap(argv, mode="auto", **kw):
-            seen["mode"] = mode
-            seen["kw"] = kw
-            return list(argv), None
-
-        class _Proc:
-            returncode = 0
-            stdout = ""
-            stderr = ""
-
-        monkeypatch.setattr(engine, "wrap_argv", fake_wrap)
-        monkeypatch.setattr(engine, "cgroup_scope_argv", lambda argv: argv)
-        monkeypatch.setattr(engine, "run_limited", lambda *a, **k: _Proc())
-        engine.run_aws(["s3api", "get-object"], "p", timeout=5, extra_visible_dirs=(str(tmp_path),))
-        assert seen["mode"] == "standard"
-        assert seen["kw"]["extra_visible_dirs"] == (str(tmp_path),)
+        root = Path(data_home()) / STAGING_DIR_LEAF
+        shutil.rmtree(root, ignore_errors=True)
+        os.symlink(elsewhere, root)
+        try:
+            with mock.patch.object(storage, "_checked") as checked:
+                with pytest.raises(OSError):
+                    storage.get_object_head_bytes(
+                        "p",
+                        "us-east-1",
+                        "b",
+                        "drive",
+                        "a.txt",
+                        account="111122223333",
+                        max_bytes=1024,
+                    )
+            checked.assert_not_called()
+            assert list(elsewhere.iterdir()) == []
+        finally:
+            os.unlink(root)
 
     @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="O_NOFOLLOW is POSIX-only")
     def test_a_link_planted_at_the_staging_path_is_refused_on_read(self, tmp_path):
@@ -1645,11 +1646,7 @@ class TestGetObjectHeadBytes:
             os.symlink(target, argv[-1])
             return json.dumps({"ContentRange": "bytes 0-3/4"})
 
-        with (
-            mock.patch.object(storage, "_checked", side_effect=fake_checked),
-            mock.patch.object(storage, "_preview_staging_parent", return_value=tmp_path),
-            _crew_home_pinned_to(tmp_path),
-        ):
+        with mock.patch.object(storage, "_checked", side_effect=fake_checked):
             with pytest.raises(OSError):
                 storage.get_object_head_bytes(
                     "p", "us-east-1", "b", "drive", "a.txt", account="111122223333", max_bytes=1024
@@ -1747,7 +1744,7 @@ class TestSearchKeys:
 class TestValidateVersionId:
     """Syntax only. Whether an id names bytes we can claim is a different question.
 
-    There is no shell in the path -- ``engine.run_aws`` spawns a fixed argv -- so
+    There is no shell in the path -- the gateway's CLI chokepoint spawns a fixed argv -- so
     this is not about shell metacharacters, which an argv list already neutralises.
     It is about the CLI's parser reading a leading ``-`` as the start of another
     option, which quoting cannot prevent.
@@ -1817,7 +1814,7 @@ class TestValidateVersionId:
 
 class TestGetFileVersionPinning:
     def _argv(self, **kwargs):
-        with mock.patch.object(storage, "_checked", return_value="") as checked:
+        with mock.patch.object(storage, "_checked", side_effect=_lands_object()) as checked:
             with tempfile.TemporaryDirectory() as tmp:
                 storage.get_file(
                     "prof",
@@ -1833,7 +1830,7 @@ class TestGetFileVersionPinning:
 
     def _action(self, **kwargs):
         """The IAM action `_checked` is told to name in its remediation hint."""
-        with mock.patch.object(storage, "_checked", return_value="") as checked:
+        with mock.patch.object(storage, "_checked", side_effect=_lands_object()) as checked:
             with tempfile.TemporaryDirectory() as tmp:
                 storage.get_file(
                     "prof",
@@ -1870,7 +1867,7 @@ class TestGetFileVersionPinning:
         # `s3api get-object` takes the output file positionally, so an option
         # inserted after it would not be read as an option at all.
         argv = self._argv(version="abc123")
-        assert argv[-1].endswith("out")
+        assert Path(argv[-1]).name == "object"
 
     def test_a_version_pinned_read_reports_the_versioned_action(self):
         # S3 authorizes a version-pinned GetObject against `s3:GetObjectVersion`, a

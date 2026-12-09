@@ -1474,7 +1474,9 @@ class TestEveryVersionUnderAKeyMustBeOurs:
         # handed is the only value it owns outright, so it must survive the call.
         monkeypatch.setattr(storage, "_checked", lambda *a, **k: json.dumps({"VersionId": "v-new"}))
         assert (
-            storage.put_file(PROFILE, REGION, BUCKET, "backup", "k", __file__, account=ACCOUNT)
+            storage.put_file(
+                PROFILE, REGION, BUCKET, "backup", "k", __file__, account=ACCOUNT, staging=None
+            )
             == "v-new"
         )
 
@@ -1483,7 +1485,9 @@ class TestEveryVersionUnderAKeyMustBeOurs:
         # so this cannot raise; it reports empty and the caller refuses to retire.
         monkeypatch.setattr(storage, "_checked", lambda *a, **k: json.dumps({}))
         assert (
-            storage.put_file(PROFILE, REGION, BUCKET, "backup", "k", __file__, account=ACCOUNT)
+            storage.put_file(
+                PROFILE, REGION, BUCKET, "backup", "k", __file__, account=ACCOUNT, staging=None
+            )
             == ""
         )
 

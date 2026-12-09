@@ -27,6 +27,7 @@ from aws_control_app_helpers import (  # noqa: F401 -- fixtures are used by name
     _payload,
     _registered,
     _request,
+    _scripted_gateway,
 )
 from kiro_crew.deploy import engine as deploy_engine
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -208,7 +209,7 @@ class TestAggregation:
 
 class TestReconnect:
     def _classify(self, responses: dict[str, tuple[int, str, str]]) -> str:
-        def run_aws(args: list[str], profile: str, timeout: int = 30):
+        def run_aws(args: list[str], profile: str, timeout: int = 30, *, region="", staging=None):
             return responses.get(args[2], (1, "", "not set"))
 
         with mock.patch.object(deploy_engine, "run_aws", side_effect=run_aws):
@@ -855,7 +856,7 @@ class TestStorageValidation:
 
         seen: dict[str, str] = {}
 
-        def checked(args, profile, *, action, timeout=30):
+        def checked(args, profile, *, action, timeout=30, region="", staging=None):
             seen["expires"] = args[args.index("--expires-in") + 1]
             return "https://example.com/signed\n"
 
@@ -901,7 +902,7 @@ class TestStorageValidation:
             # The naming scheme is what this pins; the owner probe that now runs on
             # the survivor is stubbed as confirming, so a failure here means the
             # name filter changed rather than the ownership check.
-            mock.patch.object(storage.engine, "run_aws", return_value=(0, "", "")),
+            mock.patch.object(storage, "run_aws", return_value=(0, "", "")),
         ):
             assert (
                 storage.find_drive("p", "us-east-1", account="111122223333")
@@ -996,8 +997,6 @@ class TestDriveGuards:
         create.assert_called_once()
 
     def _bootstrap_through_the_gateway(self, aws, create):
-        from backend.routes_parts import drive as drive_mod
-
         handlers = _registered()
         p1, p2, p3 = _enabled_owner_env()
         with (
@@ -1009,7 +1008,7 @@ class TestDriveGuards:
             ),
             mock.patch.object(routes_mod.storage_mod, "find_drive", return_value=None),
             mock.patch.object(routes_mod.storage_mod, "create_drive", create),
-            mock.patch.object(drive_mod, "bucket_hardening", return_value=aws),
+            _scripted_gateway(aws),
         ):
             req = _request("POST", f"/drive/{ACCOUNT}/bootstrap", match_info={"account": ACCOUNT})
             req.json = AsyncMock(return_value={"confirm": True})  # type: ignore[method-assign]
@@ -1018,13 +1017,26 @@ class TestDriveGuards:
             )
 
     def test_bootstrap_creates_through_the_gateway_under_its_ticket(self):
+        from backend import _host
+
         ticket = object()
         aws = mock.Mock(Refused=_GatewayRefused, authorize=AsyncMock(return_value=ticket))
-        create = mock.Mock(return_value="kirocrew-drive-abc")
+        held: dict = {}
+
+        def create_drive(profile, region, account):
+            # The create runs on the ticket the request's consent check kept.
+            held["s3"] = (_host._TICKETS.get() or {}).get("s3", (None, 0.0))[0]
+            return "kirocrew-drive-abc"
+
+        create = mock.Mock(side_effect=create_drive)
         resp = self._bootstrap_through_the_gateway(aws, create)
         assert _payload(resp) == {"created": True, "bucket": "kirocrew-drive-abc"}
-        aws.authorize.assert_awaited_once_with("s3", profile="prof", region="us-west-2")
-        create.assert_called_once_with("prof", "us-west-2", ACCOUNT, aws=aws, consent=ticket)
+        # The route's consent gate asks first, then again inside the lock just before
+        # the create; the create runs on that second ticket.
+        asked = mock.call("s3", profile="prof", region="us-west-2")
+        assert aws.authorize.await_args_list == [asked, asked]
+        create.assert_called_once_with("prof", "us-west-2", ACCOUNT)
+        assert held["s3"] is ticket
 
     def test_bootstrap_without_a_gateway_ticket_creates_nothing(self):
         aws = mock.Mock(Refused=_GatewayRefused, authorize=AsyncMock(return_value=None))
@@ -1041,12 +1053,6 @@ class TestDriveGuards:
         assert resp.status == 403
         assert _payload(resp)["code"] == "not_approved"
 
-    def test_bootstrap_on_an_older_gateway_creates_through_the_host(self):
-        create = mock.Mock(return_value="kirocrew-drive-abc")
-        resp = self._bootstrap_through_the_gateway(None, create)
-        assert _payload(resp) == {"created": True, "bucket": "kirocrew-drive-abc"}
-        create.assert_called_once_with("prof", "us-west-2", ACCOUNT)
-
     @pytest.mark.parametrize(
         "error",
         [
@@ -1059,7 +1065,6 @@ class TestDriveGuards:
         """The real create runs; the gateway's hardening raises. Create drive fails
         naming the bucket, and the drive status still finds no drive."""
         from backend import storage
-        from backend.routes_parts import drive as drive_mod
 
         bucket = "kirocrew-drive-0123456789ab"
         aws = mock.Mock(
@@ -1068,7 +1073,7 @@ class TestDriveGuards:
             harden_bucket=mock.Mock(side_effect=error),
         )
 
-        def checked(args, profile, *, action, timeout=30):
+        def checked(args, profile, *, action, timeout=30, region="", staging=None):
             if args[:2] == ["resourcegroupstaggingapi", "get-resources"]:
                 return '{"ResourceTagMappingList": []}'
             return ""
@@ -1082,11 +1087,10 @@ class TestDriveGuards:
             mock.patch.object(
                 aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
-            mock.patch.object(drive_mod, "bucket_hardening", return_value=aws),
+            _scripted_gateway(aws),
             mock.patch.object(storage, "new_bucket_name", return_value=bucket),
             mock.patch.object(storage, "_checked", side_effect=checked),
-            mock.patch.object(storage, "_harden_bucket") as private_harden,
-            mock.patch.object(storage.engine, "run_aws", return_value=(0, "", "")),
+            mock.patch.object(storage, "run_aws", return_value=(0, "", "")),
         ):
             req = _request("POST", f"/drive/{ACCOUNT}/bootstrap", match_info={"account": ACCOUNT})
             req.json = AsyncMock(return_value={"confirm": True})  # type: ignore[method-assign]
@@ -1103,7 +1107,6 @@ class TestDriveGuards:
         assert body["code"] == "aws_call_failed" and "created" not in body
         assert bucket in body["error"] and "not a drive" in body["error"]
         aws.harden_bucket.assert_called_once_with(bucket)
-        private_harden.assert_not_called()
         assert _payload(status)["exists"] is False
 
     def test_every_mutation_refuses_a_restricted_session(self):
@@ -1411,9 +1414,7 @@ class TestRound3Hardening:
         handlers = _registered()
         created: list[str] = []
 
-        # The test context carries the gateway's ``ctx.aws_cli``, which hardens the
-        # bucket itself, so the create is handed that seam and the ticket it issued.
-        def create(profile, region, account, *, aws=None, consent=None):
+        def create(profile, region, account):
             created.append(profile)
             return f"kirocrew-drive-{len(created)}"
 

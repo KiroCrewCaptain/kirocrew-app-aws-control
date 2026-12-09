@@ -37,7 +37,8 @@ def _open_pinned_archive_fd(staging: Path, dir_fd: int, name: str) -> int:
     *staging* is the directory the descriptor pins, consulted only where ``os.open``
     cannot take a ``dir_fd`` -- which on a real host means Windows. Both backup kinds
     reach this helper: the snapshot path pins the file ``snapshot_main`` wrote, and
-    the sessions path pins the tar it just built in :func:`storage.pinned_staging`.
+    the sessions path pins the tar it just built in the gateway's staging directory
+    (``ctx.aws_cli.staging``).
     On Windows (no ``dir_fd``) the ``staging``-relative arm opens the name with a
     reparse-point refusal and a deny-write share, so the file cannot be followed
     through a link and no other writer can open it while it is read.

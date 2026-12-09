@@ -72,8 +72,8 @@ class TestRecordedVersionRecovery:
         # the mechanism. Each gate test below revokes exactly one of the four, which
         # is what keeps them pinned individually rather than papered over.
         _floor_monkeypatch.setattr(
-            "kiro_crew.deploy.engine._checked",
-            lambda args, profile, *, action="", timeout=30, extra_visible_dirs=(): (
+            "backend._host._checked",
+            lambda args, profile, *, action="", timeout=30, region="", staging=None: (
                 '{"Account": "%s"}' % ACCOUNT
             ),
         )
@@ -282,7 +282,7 @@ class TestRecordedVersionRecovery:
         # what closes that, and it runs before the read rather than after it.
         key = self._recorded(RECOVERED_FINGERPRINT, "v-ours")
         with mock.patch(
-            "kiro_crew.deploy.engine._checked", return_value='{"Account": "999988887777"}'
+            "backend._host._checked", return_value='{"Account": "999988887777"}'
         ):
             exc, asked = self._download(
                 key, current=b"somebody elses archive", by_version=RECOVERED_BYTES
@@ -347,7 +347,7 @@ class TestRecordedVersionRecovery:
         # caller already had.
         key = self._recorded(RECOVERED_FINGERPRINT, "v-ours")
         with mock.patch(
-            "kiro_crew.deploy.engine._checked",
+            "backend._host._checked",
             side_effect=backup.AWSError("sts:GetCallerIdentity failed"),
         ):
             exc, asked = self._download(

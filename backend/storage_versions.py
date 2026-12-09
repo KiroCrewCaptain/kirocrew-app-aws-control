@@ -44,8 +44,8 @@ def validate_version_id(value: Any) -> Optional[str]:
     ``--version-id``, and that is the first place in the storage engine a version id
     becomes a bare argument rather than a field inside a JSON document (the delete
     path puts it in ``{"Key": ..., "VersionId": ...}``, where nothing can read it
-    as anything else). There is no shell involved -- ``engine.run_aws`` spawns a
-    fixed argv -- so this is not about shell metacharacters, which an argv list
+    as anything else). There is no shell involved -- the gateway's CLI chokepoint
+    spawns a fixed argv -- so this is not about shell metacharacters, which an argv list
     already neutralises. It is about the AWS CLI's OWN option grammar: its parser
     reads a leading ``-`` as the start of another option, so a stored id of
     ``--profile`` would silently repoint the call instead of naming a version.
@@ -315,6 +315,7 @@ def list_object_versions(
             profile,
             action="s3:ListBucketVersions",
             timeout=60,
+            region=region,
         )
         try:
             data = json.loads(out or "{}") or {}
@@ -471,6 +472,7 @@ def delete_object_versions(
                 ],
                 profile,
                 action="s3:DeleteObjectVersion",
+                region=region,
             )
             _raise_on_delete_errors(out)
         except Exception as exc:

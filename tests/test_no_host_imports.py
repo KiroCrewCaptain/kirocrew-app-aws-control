@@ -2,10 +2,9 @@
 
 The gateway's public surface for an app is the ``AppContext`` its hooks get and the
 structural route records the registry accepts. AWS Control also calls gateway
-functions no App Kit seam provides yet (the AWS CLI chokepoint, the profile
-registry's region helpers, the snapshot engine, the conversation export's
-log redaction, the sandbox's mask answers, the security event log's internal-read
-audit; PORTING.md lists each). Those are resolved from the running gateway in
+functions no App Kit seam provides yet (the profile registry's region helpers,
+the snapshot engine, the conversation export's log redaction, the security event
+log's internal-read audit; PORTING.md lists each). Those are resolved from the running gateway in
 ``backend/_host.py`` alone, by name through ``importlib``, each with a refusing
 stand-in, so a missing one refuses the work instead of breaking the module load. No
 other backend module may import ``kiro_crew`` in any form or name one of its
@@ -42,7 +41,6 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "atomic_write",
         "contains_credential_finding",
         "contains_exfiltration_url",
-        "effective_sandbox_mode",
         "file_lock",
         "first_linked_ancestor",
         "is_link_or_junction",
@@ -54,12 +52,9 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew.apps.seams": (),
     "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
-    "kiro_crew.deploy": ("engine",),
-    "kiro_crew.deploy.engine": ("_checked", "_harden_bucket"),
     "kiro_crew.history": ("SESSIONS_DIR_NAME",),
     "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
     "kiro_crew.platform.context": ("redact_log_via_context",),
-    "kiro_crew.sandbox": ("carveout_shadowed_by_foreign_mask", "crew_home_visible_spellings"),
     "kiro_crew.snapshot": ("snapshot_main",),
 }
 

@@ -1,12 +1,16 @@
-"""The backup archive binds its bytes to one descriptor: what it CHECKS is what it UPLOADS.
+"""The backup archive binds its checks to one descriptor, and its upload to that inode.
 
-The archive is staged where a same-UID process can write, so each step that resolves
-the name could see a different file. ``_open_pinned_archive_fd`` opens it once and
-size, fingerprints and upload body all read that descriptor, on every platform.
+The archive is staged in the gateway's staging directory (``ctx.aws_cli.staging``),
+which a same-UID process outside every sandbox can still write, so each step that
+resolves the name could see a different file. ``_open_pinned_archive_fd`` opens it
+once, and size and fingerprints read that descriptor, on every platform. The gateway
+sends the body by NAME, so ``put_file`` checks the name still reaches that inode right
+before the transfer (a swap there is refused with nothing sent) and right after it (a
+swap racing the gateway's own open is caught, and the run records nothing).
 
-These tests go through the real ``storage.put_file`` and stub the subprocess
-chokepoint; a swap just before the CLI child resolves the body is what separates a
-name-based upload from a descriptor-bound one.
+These tests go through the real ``storage.put_file`` and stub the gateway's checked
+call; a swap just before the CLI resolves the body is the race the second check
+catches.
 """
 
 from __future__ import annotations
@@ -59,34 +63,35 @@ def _read_whole(fd: int) -> bytes:
         offset += len(chunk)
 
 
-def _body_the_child_would_read(args: list[str], stdin_fd: int | None) -> bytes:
-    """The bytes the AWS CLI child resolves for ``--body``, in either spelling.
+def _body_the_child_would_read(args: list[str], staging: Any = None) -> bytes:
+    """The bytes the gateway resolves for ``--body``: the NAME, re-resolved.
 
-    A path is read as the child would read it -- by re-resolving the name, which
-    is the whole exposure. A descriptor spelling is read from the descriptor the
-    child inherits, because that is literally the file it opens.
+    The gateway opens the name itself on POSIX and hands the CLI that descriptor; on
+    Windows the CLI opens it. Either way the name is what it resolves, which is the
+    whole exposure. When *staging* is given, the name sits inside it, the one place
+    the gateway reads a body from.
     """
     body = args[args.index("--body") + 1]
-    if body.startswith(("/dev/stdin", "/dev/fd/", "/proc/self/fd/")):
-        assert stdin_fd is not None, f"{body} was passed with no descriptor to resolve it"
-        return _read_whole(stdin_fd)
+    if staging is not None:
+        assert Path(body).parent == Path(staging.path), f"{body} is not in the staging dir"
     return Path(body).read_bytes()
 
 
 class _SwapOnUpload:
-    """Stands in for the subprocess chokepoint, swapping the archive first.
+    """Stands in for the gateway's checked call, swapping the archive first.
 
     The swap lands in the narrowest window there is: after every local decision
-    has been taken and immediately before the child resolves the body. A
-    name-based upload reads the planted file; an upload bound to the descriptor
-    opened before the swap reads the archive.
+    has been taken and immediately before the gateway resolves the body. The
+    gateway reads the planted file, and the check after the transfer is what must
+    catch it. With *swap* false it only records what the gateway would send.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, swap: bool = True) -> None:
         self.archive: Path | None = None
         self.uploaded: bytes = b""
         self.before_swap: bytes = b""
         self.swapped = False
+        self.swap = swap
 
     def note_archive(self, local_path: str) -> None:
         self.archive = Path(local_path)
@@ -102,10 +107,9 @@ class _SwapOnUpload:
         *,
         action: str,
         timeout: int = 30,
-        extra_visible_dirs: tuple[str, ...] = (),
         **kwargs: Any,
     ) -> str:
-        if "put-object" in args and self.archive is not None and not self.swapped:
+        if "put-object" in args and self.archive is not None and self.swap and not self.swapped:
             self.swapped = True
             if self.archive.exists():
                 if not self.before_swap:
@@ -116,7 +120,7 @@ class _SwapOnUpload:
                 self.archive.unlink()
                 self.archive.write_bytes(PLANTED)
         if "put-object" in args:
-            self.uploaded = _body_the_child_would_read(args, kwargs.get("stdin_fd"))
+            self.uploaded = _body_the_child_would_read(args, kwargs.get("staging"))
         return "{}"
 
 
@@ -139,37 +143,52 @@ def _sessions_host(tmp_path, monkeypatch):
     monkeypatch.setattr(backup, "_state_path", lambda: tmp_path / "backup.json")
     # No prior archive, so the unchanged-check cannot short-circuit the upload.
     monkeypatch.setattr(backup.storage, "list_object_versions", lambda *a, **k: [])
-    # Stage under the fixture's own tmp_path so nothing escapes into the real data
-    # home. The narrowed design needs no sandbox mask to run -- the inode pin is the
-    # hold, present on every platform -- so nothing here fakes a mask.
-    staging = tmp_path / "kc-aws-staging"
-    staging.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(storage, "staging_root", lambda: staging)
+    # The archive stages in the bound ``ctx.aws_cli``'s staging, under the test's own
+    # data home. The design needs no sandbox mask to run -- the inode pin is the hold,
+    # present on every platform -- so nothing here fakes a mask.
     return tmp_path
 
 
-def _run_with_swap(monkeypatch) -> _SwapOnUpload | None:
-    """Run one sessions backup whose archive is swapped just before the upload.
+def _run_with_swap(
+    monkeypatch, *, swap_at_gateway: bool = True, swap_before_put: bool = False
+) -> _SwapOnUpload | None:
+    """Run one sessions backup whose archive may be swapped around the upload.
+
+    *swap_at_gateway* swaps it inside the gateway's call, just before the body is
+    resolved; *swap_before_put* swaps it just before ``put_file`` is called. With
+    either, the run must raise, and the error is on the returned stand-in's
+    ``error``.
 
     Returns ``None`` where this platform cannot pin a directory traversal. That case
     is ASSERTED here rather than skipped: the run must refuse in its own words and
     upload nothing at all, which is a stronger outcome than the swap these tests
     describe, and a caller that gets ``None`` has already had it verified.
     """
-    swap = _SwapOnUpload()
+    swap = _SwapOnUpload(swap=swap_at_gateway)
+    swap.error = None  # type: ignore[attr-defined]
+    swap.recorded = False  # type: ignore[attr-defined]
     real_put = storage.put_file
+    real_record = backup._record_run
 
     def watching_put(*args: Any, **kwargs: Any) -> str:
         # positional: profile, region, bucket, section, key, local_path
         key, local_path = args[4], args[5]
         if key.endswith(".tar.gz"):
             swap.note_archive(local_path)
+            if swap_before_put:
+                Path(local_path).unlink()
+                Path(local_path).write_bytes(PLANTED)
         return real_put(*args, **kwargs)
+
+    def record(*args: Any, **kwargs: Any) -> Any:
+        swap.recorded = True  # type: ignore[attr-defined]
+        return real_record(*args, **kwargs)
 
     monkeypatch.setattr(storage, "_checked", swap)
     monkeypatch.setattr(backup.storage, "put_file", watching_put)
     with (
         mock.patch.object(backup, "_authorize_upload"),
+        mock.patch.object(backup, "_record_run", side_effect=record),
         # Both run after the archive PUT and would each reach the stub again;
         # neither is what these tests are about.
         mock.patch.object(backup, "_publish_label"),
@@ -186,28 +205,52 @@ def _run_with_swap(monkeypatch) -> _SwapOnUpload | None:
             assert not swap.swapped, "nothing may be staged when the run refuses"
             assert not swap.uploaded, "a refused run must not upload"
             return None
-        backup.run_sessions_backup(ACCOUNT, "p", "us-west-2", "bkt", caller=backup.CALLER_OWNER)
+        if swap_at_gateway or swap_before_put:
+            with pytest.raises(backup.AWSError) as raised:
+                backup.run_sessions_backup(
+                    ACCOUNT, "p", "us-west-2", "bkt", caller=backup.CALLER_OWNER
+                )
+            swap.error = raised.value  # type: ignore[attr-defined]
+        else:
+            backup.run_sessions_backup(
+                ACCOUNT, "p", "us-west-2", "bkt", caller=backup.CALLER_OWNER
+            )
     return swap
 
 
 class TestUploadedBytesAreTheArchive:
-    def test_a_swap_before_the_upload_cannot_change_the_bytes_that_leave(
+    def test_a_swap_before_the_upload_is_refused_with_nothing_sent(
         self, _sessions_host, monkeypatch
     ):
-        # The regression. On ``main``'s name-based upload the planted file is what
-        # the CLI opens, so bytes nothing checked leave the host unrecallably. The
-        # fix binds the upload to the descriptor opened before the swap, so the
-        # planted bytes never leave.
+        # The name no longer reaches the inode the run checked, so the upload is
+        # refused before the gateway is asked for anything: the planted bytes never
+        # leave, and nothing is recorded.
+        swap = _run_with_swap(monkeypatch, swap_at_gateway=False, swap_before_put=True)
+        if swap is None:
+            return  # refusal already asserted
+        assert not swap.uploaded, "nothing may be sent once the name was swapped"
+        assert "replaced before the transfer" in str(swap.error)
+        assert not swap.recorded, "a refused upload records no run"
+
+    def test_a_swap_racing_the_gateways_open_is_caught_and_never_recorded(
+        self, _sessions_host, monkeypatch
+    ):
+        # The gateway resolves the NAME, so a swap in the instant between the check
+        # before the transfer and the gateway's own open is the one it sends. The
+        # check after the transfer catches it: the run fails naming the swap and
+        # records nothing, so retention and a restore never treat the object as
+        # this install's archive.
         swap = _run_with_swap(monkeypatch)
         if swap is None:
             return  # refusal already asserted
-        assert swap.uploaded != PLANTED, "the planted bytes must not have been uploaded"
-        assert swap.uploaded == swap.before_swap, "the uploaded bytes are the archive's"
+        assert swap.swapped
+        assert "replaced during the transfer" in str(swap.error)
+        assert not swap.recorded, "an upload whose body was swapped is never recorded"
 
     def test_the_uploaded_archive_still_holds_both_session_halves(
         self, _sessions_host, monkeypatch
     ):
-        swap = _run_with_swap(monkeypatch)
+        swap = _run_with_swap(monkeypatch, swap_at_gateway=False)
         if swap is None:
             return
         names = _tar_member_prefixes(swap.uploaded)
@@ -218,9 +261,10 @@ class TestUploadedBytesAreTheArchive:
         self, _sessions_host, monkeypatch, tmp_path
     ):
         # The body fingerprint the run records must be the digest of the bytes that
-        # were actually uploaded -- both read the one pinned descriptor, so a swap
-        # cannot make the record describe an object the bucket does not hold.
-        swap = _SwapOnUpload()
+        # were actually uploaded -- the fingerprint reads the one pinned descriptor,
+        # and the upload is claimed only when the name the gateway sent still reaches
+        # it, so the record never describes an object the bucket does not hold.
+        swap = _SwapOnUpload(swap=False)
         recorded: dict[str, str] = {}
         real_put = storage.put_file
         real_record = backup._record_run
@@ -262,49 +306,96 @@ def _tar_member_prefixes(body: bytes) -> set[str]:
 
 
 class TestPutFileBodySource:
-    """``put_file`` sends the name for a bare path and the descriptor for ``body_fd``.
+    """``put_file`` always sends the name, inside the caller's staging directory.
 
-    Substitution refusals live in ``TestOpenPinnedArchiveFd``, where callers pin the
-    descriptor.
+    For ``body_fd`` it also checks, before the transfer, that the name still reaches
+    the descriptor's inode. Substitution refusals of the archive itself live in
+    ``TestOpenPinnedArchiveFd``, where callers pin the descriptor.
     """
 
     @pytest.fixture(autouse=True)
     def _no_network(self, _floor_monkeypatch):
         self.seen: dict[str, bytes] = {}
 
-        def fake_checked(args, profile, *, action, timeout=30, extra_visible_dirs=(), **kw):
-            self.seen["body"] = _body_the_child_would_read(args, kw.get("stdin_fd"))
+        def fake_checked(args, profile, *, action, timeout=30, **kw):
+            self.seen["body"] = _body_the_child_would_read(args, kw.get("staging"))
             return "{}"
 
         _floor_monkeypatch.setattr(storage, "_checked", fake_checked)
 
+    @staticmethod
+    def _staged(tmp_path):
+        """A stand-in staging handle whose directory is *tmp_path*."""
+        from types import SimpleNamespace
+
+        return SimpleNamespace(path=tmp_path, dir_fd=-1)
+
     def test_a_bare_path_body_uploads_the_named_file(self, tmp_path):
         f = tmp_path / "archive.tar.gz"
         f.write_bytes(b"the real bytes")
-        storage.put_file("p", "r", "b", "backup", "k.tar.gz", str(f), account=ACCOUNT)
+        storage.put_file(
+            "p",
+            "r",
+            "b",
+            "backup",
+            "k.tar.gz",
+            str(f),
+            account=ACCOUNT,
+            staging=self._staged(tmp_path),
+        )
         assert self.seen["body"] == b"the real bytes"
 
     def test_a_handed_descriptor_uploads_the_bytes_the_descriptor_holds(self, tmp_path):
-        # The archive path: the caller opens+checks the file and hands over body_fd.
-        # The upload reads THAT descriptor, so a swap of the NAME after the open
-        # cannot change what leaves.
+        # The archive path: the caller opens+checks the file and hands over body_fd,
+        # and the name the gateway is handed still reaches that inode.
         f = tmp_path / "archive.tar.gz"
         f.write_bytes(b"descriptor bytes")
         fd = os.open(f, os.O_RDONLY | getattr(os, "O_BINARY", 0))
         try:
-            if platform_compat.IS_POSIX:
-                # Swap the name after the descriptor is open: the descriptor still
-                # reaches the original inode.
-                f.unlink()
-                f.write_bytes(PLANTED)
             storage.put_file(
-                "p", "r", "b", "backup", "k.tar.gz", str(f), account=ACCOUNT, body_fd=fd
+                "p",
+                "r",
+                "b",
+                "backup",
+                "k.tar.gz",
+                str(f),
+                account=ACCOUNT,
+                staging=self._staged(tmp_path),
+                body_fd=fd,
             )
         finally:
             os.close(fd)
-        if platform_compat.IS_POSIX:
-            assert self.seen["body"] == b"descriptor bytes"
-            assert self.seen["body"] != PLANTED
+        assert self.seen["body"] == b"descriptor bytes"
+
+    def test_a_name_swapped_after_the_descriptor_opened_is_refused_before_upload(
+        self, tmp_path
+    ):
+        # The gateway sends the NAME, so a swap of the name after the open would send
+        # bytes nothing checked. It is refused before the gateway is asked: the
+        # planted bytes never leave.
+        if not platform_compat.IS_POSIX:
+            pytest.skip("an open file's name cannot be unlinked on Windows")
+        f = tmp_path / "archive.tar.gz"
+        f.write_bytes(b"descriptor bytes")
+        fd = os.open(f, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+        try:
+            f.unlink()
+            f.write_bytes(PLANTED)
+            with pytest.raises(storage.AWSError, match="replaced before the transfer"):
+                storage.put_file(
+                    "p",
+                    "r",
+                    "b",
+                    "backup",
+                    "k.tar.gz",
+                    str(f),
+                    account=ACCOUNT,
+                    staging=self._staged(tmp_path),
+                    body_fd=fd,
+                )
+        finally:
+            os.close(fd)
+        assert "body" not in self.seen, "nothing may be sent"
 
 
 class TestFingerprintsReadTheHeldInode:
@@ -449,16 +540,13 @@ class TestBackupRunsWithoutASealedMemfd:
     def test_a_sessions_backup_completes_with_no_sealed_memfd(self, _sessions_host, monkeypatch):
         # Nothing fakes a sealable memfd or a sandbox mask: the run must still
         # complete and upload on this host, which is the no-regression guarantee.
-        swap = _run_with_swap(monkeypatch)
+        swap = _run_with_swap(monkeypatch, swap_at_gateway=False)
         if swap is None:
             return  # a no-pinning platform refuses by design; asserted in the helper
         assert swap.uploaded, "the sessions backup must upload on a host with no sealed memfd"
 
     def test_a_snapshot_backup_is_not_gated_by_a_sandbox_mask(self, tmp_path, monkeypatch):
         # run_snapshot_backup does not refuse up front on an unmasked host.
-        staging = tmp_path / "kc-aws-staging"
-        staging.mkdir()
-        monkeypatch.setattr(storage, "staging_root", lambda: staging)
         monkeypatch.setattr(backup, "_state_path", lambda: tmp_path / "backup.json")
         monkeypatch.setattr(backup.storage, "list_object_versions", lambda *a, **k: [])
 
@@ -472,9 +560,11 @@ class TestBackupRunsWithoutASealedMemfd:
 
         uploaded: dict[str, bytes] = {}
 
-        def fake_checked(args, profile, *, action, timeout=30, extra_visible_dirs=(), **kw):
+        def fake_checked(args, profile, *, action, timeout=30, **kw):
             if "put-object" in args:
-                uploaded["body"] = _body_the_child_would_read(args, kw.get("stdin_fd"))
+                # The payload sits in the run's live staging directory, the one place
+                # the gateway reads a body from.
+                uploaded["body"] = _body_the_child_would_read(args, kw["staging"])
             return "{}"
 
         with (
@@ -490,58 +580,3 @@ class TestBackupRunsWithoutASealedMemfd:
             )
         assert record is not None
         assert uploaded.get("body"), "the snapshot backup must upload on an unmasked host"
-
-
-class TestStagingRootIsPinnedBeforeMkdtemp:
-    """``pinned_staging`` pins the staging ROOT before ``mkdtemp`` names a child.
-
-    ``mkdtemp`` re-resolves the root by name, so a root swapped for a link or a
-    Windows reparse point would put the child under the planted target. The ordering
-    is the guarantee.
-    """
-
-    def test_the_root_is_pinned_before_the_child_is_created(self, tmp_path, monkeypatch):
-        root = tmp_path / "staging-root"
-        root.mkdir()
-        monkeypatch.setattr(storage, "staging_root", lambda: root)
-
-        order: list[str] = []
-        real_pin = storage.platform_compat.pin_directory
-        real_mkdtemp = tempfile.mkdtemp
-
-        def recording_pin(path):
-            order.append(f"pin:{os.path.realpath(str(path))}")
-            return real_pin(path)
-
-        def recording_mkdtemp(*args, **kwargs):
-            order.append("mkdtemp")
-            return real_mkdtemp(*args, **kwargs)
-
-        monkeypatch.setattr(storage.platform_compat, "pin_directory", recording_pin)
-        monkeypatch.setattr(storage.tempfile, "mkdtemp", recording_mkdtemp)
-
-        with storage.pinned_staging("probe-") as (path, dir_fd):
-            assert dir_fd >= 0
-            assert Path(path).is_dir()
-
-        # The FIRST pin is the staging root, taken before mkdtemp names a child.
-        assert order[0] == f"pin:{os.path.realpath(str(root))}", order
-        assert order[1] == "mkdtemp", order
-        # The child directory is pinned after it is created.
-        assert order[2].startswith("pin:"), order
-
-    def test_a_link_at_the_staging_root_name_is_refused(self, tmp_path, monkeypatch):
-        if not platform_compat.IS_POSIX:
-            pytest.skip("symlink-at-root refusal is asserted on the POSIX arm")
-        real_root = tmp_path / "real-root"
-        real_root.mkdir()
-        link_root = tmp_path / "link-root"
-        try:
-            link_root.symlink_to(real_root, target_is_directory=True)
-        except (OSError, NotImplementedError):
-            pytest.skip("creating a symlink needs privilege on this host")
-        monkeypatch.setattr(storage, "staging_root", lambda: link_root)
-
-        with pytest.raises(OSError):
-            with storage.pinned_staging("probe-"):
-                pass

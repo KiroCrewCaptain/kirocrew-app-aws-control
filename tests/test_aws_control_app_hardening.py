@@ -559,7 +559,10 @@ class TestRound21Partition:
         payload = json.dumps(
             {"ResourceTagMappingList": [{"ResourceARN": f"arn:{partition}:s3:::{name}"}]}
         )
-        with mock.patch.object(storage.engine, "run_aws", return_value=(0, payload, "")):
+        with (
+            mock.patch.object(storage, "_checked", return_value=payload),
+            mock.patch.object(storage, "run_aws", return_value=(0, payload, "")),
+        ):
             assert storage.find_drive("p", "us-west-2", account="111122223333") == name
 
     def test_a_non_s3_arn_is_still_rejected(self):
@@ -574,7 +577,10 @@ class TestRound21Partition:
                 ]
             }
         )
-        with mock.patch.object(storage.engine, "run_aws", return_value=(0, payload, "")):
+        with (
+            mock.patch.object(storage, "_checked", return_value=payload),
+            mock.patch.object(storage, "run_aws", return_value=(0, payload, "")),
+        ):
             assert storage.find_drive("p", "us-west-2", account="111122223333") is None
 
     def test_drive_policy_arns_are_partition_neutral(self):
@@ -607,7 +613,7 @@ class TestRound22Hardening:
         # stop a backup that is still building its archive.
         with (
             mock.patch(
-                "kiro_crew.deploy.engine._checked",
+                "backend._host._checked",
                 return_value=json.dumps({"Account": ACCOUNT}),
             ),
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=True),
@@ -902,7 +908,7 @@ class TestRound26Hardening:
         )
         return (
             mock.patch(
-                "kiro_crew.deploy.engine._checked",
+                "backend._host._checked",
                 return_value=json.dumps({"Account": ACCOUNT}),
             ),
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=True),
@@ -966,7 +972,7 @@ class TestRound26Hardening:
 
         with (
             mock.patch(
-                "kiro_crew.deploy.engine._checked",
+                "backend._host._checked",
                 return_value=json.dumps({"Account": ACCOUNT}),
             ),
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=True),

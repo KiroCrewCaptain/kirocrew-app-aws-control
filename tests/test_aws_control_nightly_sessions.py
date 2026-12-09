@@ -259,7 +259,7 @@ def _authorized_env(monkeypatch):
     backup.clear_stop()
     monkeypatch.setattr(backup, "_CAN_PIN_TRAVERSAL", True)
     monkeypatch.setattr(
-        "kiro_crew.deploy.engine._checked",
+        "backend._host._checked",
         lambda *a, **k: '{"Account": "%s"}' % ACCOUNT,
     )
     monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda *a, **k: True)

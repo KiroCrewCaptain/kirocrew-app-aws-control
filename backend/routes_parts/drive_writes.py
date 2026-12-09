@@ -4,10 +4,9 @@ share links: minting one, listing the share ledger, and forgetting an entry."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
-import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import IO, Any, Callable, TypeVar
 
@@ -37,7 +36,7 @@ from .common import (
     logger,
 )
 from .drive import _require_drive
-from .._host import AWSError
+from .._host import AWSError, aws_cli
 from ..aws_values import SERVICE_S3
 from ..body_numbers import body_int
 
@@ -120,21 +119,25 @@ async def _handle_drive_upload(request: web.Request) -> web.Response:
     if request.content_length and request.content_length > _MAX_UPLOAD_BYTES:
         return _bad_request("file too large (512 MB cap)", "upload_too_large")
 
-    # NOT a `with TemporaryDirectory()`: its __exit__ runs shutil.rmtree
-    # SYNCHRONOUSLY on the event loop, and deleting a 512 MB spool is exactly
-    # the stall every other touch of this file is offloaded to avoid.
-    tmp = await _to_thread_settled(
-        lambda: tempfile.mkdtemp(prefix="kc-upload-"),
-        undo=lambda path: shutil.rmtree(path, True),
+    # The spool is the gateway's staging directory (``ctx.aws_cli.staging``): private,
+    # owner-only and pinned under its masked root, and the one place its AWS CLI may
+    # read an upload body from. Entered and left on a worker thread, NOT in a `with` on
+    # the loop: cutting the pinned directory blocks, and its exit removes the tree
+    # SYNCHRONOUSLY, and deleting a 512 MB spool is exactly the stall every other
+    # touch of this file is offloaded to avoid.
+    spool_scope = contextlib.ExitStack()
+    staged = await _to_thread_settled(
+        lambda: spool_scope.enter_context(aws_cli().staging("kc-upload-")),
+        undo=lambda _staged: spool_scope.close(),
     )
     try:
-        spool = Path(tmp) / "upload.bin"
+        spool = Path(staged.path) / "upload.bin"
         received = 0
         # Every touch of the spool file is offloaded: a 512 MB upload writing
         # synchronously from the handler would stall the gateway event loop
         # for the whole transfer (open/close included — close flushes). A cancel
-        # in the open hop closes the file before the rmtree below runs: Windows
-        # cannot delete a file that is still open.
+        # in the open hop closes the file before the spool folder is removed below:
+        # Windows cannot delete a file that is still open.
         sink = await _to_thread_settled(lambda: open(spool, "wb"), undo=_close)
         try:
             async for chunk in request.content.iter_chunked(1 << 20):
@@ -183,11 +186,12 @@ async def _handle_drive_upload(request: web.Request) -> web.Response:
                     key,
                     str(spool),
                     account=account,
+                    staging=staged,
                 )
         except AWSError as exc:
             return _aws_failed(exc)
     finally:
-        await asyncio.to_thread(shutil.rmtree, tmp, True)
+        await asyncio.to_thread(spool_scope.close)
     await _confirm_tls_policy(bucket, profile, region, account)
     return web.json_response({"uploaded": True, "key": key, "bytes": received})
 
