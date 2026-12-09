@@ -73,6 +73,7 @@ import {
 import {
   ACCOUNT_ID, emptyBackup, emptyRemote, INSTALL_ID, renderDrive, stubDrivePresent,
 } from './DrivePageTestUtils'
+import { setStubLocale } from './stubs/app-sdk'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -181,6 +182,74 @@ describe('DrivePage sections: backup, access, CLI drawer', () => {
     // A kind with nothing recorded keeps the plain line -- the clause is only for
     // the contradiction.
     expect((screen.getByTestId('backup-last-sessions').textContent ?? '')).toContain('Not backed up yet')
+  })
+
+  it('says how many entries the last sessions run left out, in the plural the count needs', async () => {
+    // The gateway builds the sessions archive and leaves out what it cannot carry, a
+    // chat image among them. The run records how many on `left_out`; without a line
+    // under the run line the row reads as a backup of every file.
+    vi.mocked(awsControlApi.backup).mockResolvedValue({
+      ...emptyBackup,
+      runs: {
+        snapshot: { key: 'snap-1', bytes: 1024, at: '2026-08-24T00:00:00Z' },
+        sessions: { key: 'sess-1', bytes: 2048, at: '2026-08-24T00:00:00Z', left_out: 3 },
+      },
+    })
+
+    await renderDrive('backup')
+
+    const line = await screen.findByTestId('backup-left-out-sessions')
+    expect(line.textContent).toBe(
+      '3 items were left out of the last sessions backup, such as pictures shared in a chat.',
+    )
+    // The snapshot run carries no count, so its row says nothing of the kind.
+    expect(screen.queryByTestId('backup-left-out-snapshot')).toBeNull()
+  })
+
+  it('names a single left-out entry in the singular', async () => {
+    vi.mocked(awsControlApi.backup).mockResolvedValue({
+      ...emptyBackup,
+      runs: { sessions: { key: 'sess-1', bytes: 2048, at: '2026-08-24T00:00:00Z', left_out: 1 } },
+    })
+
+    await renderDrive('backup')
+
+    expect((await screen.findByTestId('backup-left-out-sessions')).textContent).toBe(
+      '1 item was left out of the last sessions backup, such as a picture shared in a chat.',
+    )
+  })
+
+  it('picks the left-out plural form of the reader\'s language', async () => {
+    // Russian has a `few` form, which 3 selects; English has none, so this is what
+    // shows the count reaches the catalog's own plural rules.
+    setStubLocale('ru')
+    vi.mocked(awsControlApi.backup).mockResolvedValue({
+      ...emptyBackup,
+      runs: { sessions: { key: 'sess-1', bytes: 2048, at: '2026-08-24T00:00:00Z', left_out: 3 } },
+    })
+
+    await renderDrive('backup')
+
+    expect((await screen.findByTestId('backup-left-out-sessions')).textContent).toBe(
+      '3 элемента не попали в последнюю копию сеансов, например изображения из чата.',
+    )
+  })
+
+  it.each<[string, number | undefined]>([
+    ['left nothing out', 0],
+    ['recorded no count', undefined],
+  ])('says nothing of left-out entries when the last sessions run %s', async (_name, leftOut) => {
+    // 0 is the common case on a host with no chat images, and a run recorded before
+    // the gateway built the archive has no count at all: neither is a gap to report.
+    vi.mocked(awsControlApi.backup).mockResolvedValue({
+      ...emptyBackup,
+      runs: { sessions: { key: 'sess-1', bytes: 2048, at: '2026-08-24T00:00:00Z', left_out: leftOut } },
+    })
+
+    await renderDrive('backup')
+
+    await screen.findByTestId('backup-last-sessions')
+    expect(screen.queryByTestId('backup-left-out-sessions')).toBeNull()
   })
 
   it('scrolls the stored-archive disclosure into view when the recorded-count line is clicked', async () => {
