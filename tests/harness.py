@@ -6,9 +6,10 @@ calls ``handler(request, ctx)``. :func:`mount` does the same on a test's own
 ``web.Application``, with aiohttp's router doing the matching under the same
 prefix, so a test request uses the URL a dashboard request uses.
 
-:func:`make_ctx` builds the context at App Kit level 2 with the host's real
-``AuditSDK`` and ``ScrubSDK`` (Kiro Crew is a pinned test dependency), the host's
-own owner gate, a lifecycle whose ``is_enabled`` asks the host's install
+:func:`make_ctx` builds the context at the App Kit level the app requires with the
+host's real ``AuditSDK``, ``ScrubSDK`` and ``SeamsSDK`` (Kiro Crew is a pinned test
+dependency), the host's own owner gate and restricted-session check, a lifecycle
+whose ``is_enabled`` asks the host's install
 record, so a fresh test home reads the app as off, as it did for the built-in,
 the host's real ``ctx.aws_profiles``, ``ctx.artifact_library`` and
 ``ctx.host_exports`` (:class:`HostExports`), which :func:`host_data_granted` admits as
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -70,7 +72,7 @@ class FakeCtx:
 
     name: str = APP_NAME
     #: ``backend._host.REQUIRED_SDK_LEVEL``, the level the app needs (``test_external_seams``).
-    sdk_level: int = 61
+    sdk_level: int = 66
     scrub: Any = None
     audit: Any = None
     job: Any = None
@@ -80,14 +82,24 @@ class FakeCtx:
     artifact_library: Any = None
     aws_cli: Any = None
     host_exports: Any = None
+    seams: Any = None
     health: FakeHealth = field(default_factory=FakeHealth)
     fixed_data_dir: Path | None = None
+    logger: logging.Logger = field(
+        default_factory=lambda: logging.getLogger(f"kirocrew.app.{APP_NAME}")
+    )
 
     async def require_owner(self, request: web.Request, operation: str) -> Any:
         """The host's own level-1 owner gate (``AppContext.require_owner``), unchanged."""
         from kiro_crew.apps.context import AppContext
 
         return await AppContext.require_owner(self, request, operation)  # type: ignore[arg-type]
+
+    async def is_restricted_session(self, request: web.Request) -> bool:
+        """The host's own level-22 session check (``AppContext.is_restricted_session``)."""
+        from kiro_crew.apps.context import AppContext
+
+        return await AppContext.is_restricted_session(self, request)  # type: ignore[arg-type]
 
     @property
     def data_dir(self) -> Path:
@@ -108,6 +120,7 @@ def make_ctx(**overrides: Any) -> FakeCtx:
     from kiro_crew.apps.audit_sdk import AuditSDK
     from kiro_crew.apps.aws_profiles_sdk import AwsProfilesSDK
     from kiro_crew.apps.scrub_sdk import ScrubSDK
+    from kiro_crew.apps.seams_sdk import SeamsSDK
 
     values: dict[str, Any] = {
         "scrub": ScrubSDK(),
@@ -116,6 +129,7 @@ def make_ctx(**overrides: Any) -> FakeCtx:
         "aws_profiles": AwsProfilesSDK(APP_NAME),
         "artifact_library": ArtifactLibrarySDK(APP_NAME),
         "aws_cli": FakeAwsCli(),
+        "seams": SeamsSDK(APP_NAME),
     }
     values.update(overrides)
     ctx = FakeCtx(**values)

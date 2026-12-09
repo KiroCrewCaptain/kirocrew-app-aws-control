@@ -404,10 +404,11 @@ async def on_startup(ctx: Any) -> None:
     if gaps:
         _mark_degraded(ctx, "backups and seams are off; this Kiro Crew lacks " + ", ".join(gaps))
         return
-    # The seam core asks this app for (the account policy). The built-in registered
-    # it from its seams module on core's first lookup; an installed app registers it
-    # here.
-    problems = seams_mod.register(_host.seam_registry())
+    # The seam core asks this app for (the account policy), through ``ctx.seams``. The
+    # built-in registered it from its seams module on core's first lookup; while Kiro
+    # Crew still ships that copy, it holds the seam and keeps answering, which is not
+    # reported here.
+    problems = seams_mod.register_providers()
     if problems:
         _mark_degraded(ctx, "a core seam was not registered: " + "; ".join(problems))
     # Before the guard below: a re-enable brings a new JobSDK that has no runners.

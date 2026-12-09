@@ -13,7 +13,11 @@
 * The data directory is ``ctx.data_dir``; before a context is bound it is refused,
   never computed by the app.
 * ``on_startup`` registers the one core seam this app provides (the account
-  policy), and does nothing on a host that lacks what the app needs.
+  policy) through ``ctx.seams``, and does nothing on a host that lacks what the app
+  needs. The seam held by the built-in copy Kiro Crew still ships is expected; one
+  another app holds is reported in ``ctx.health``.
+* A write asks ``ctx.is_restricted_session`` about the session a request names; a
+  request that names none is not asked about one.
 * The page's consent card calls Kiro Crew's own ``/api/aws/consent``, declared as an
   exact entry; the app serves no consent route of its own.
 * The key registry and the artifact library are read and edited through
@@ -31,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -192,45 +197,118 @@ class TestJobsAndAudit:
 
 
 class TestStartup:
-    def test_on_startup_registers_the_account_policy_seam(self, bound_ctx):
-        registered: list[tuple] = []
-        # The registry still names crew_runtime and transfer_staging, as Kiro Crew's
-        # does; no core caller asks either, so the app registers no provider for them.
-        fake = SimpleNamespace(
-            SEAM_CREW_RUNTIME="crew_runtime",
-            SEAM_AWS_ACCOUNT_POLICY="aws_account_policy",
-            SEAM_TRANSFER_STAGING="transfer_staging",
-            register=lambda seam, app, provider: registered.append((seam, app, provider)),
-        )
+    SEAM = "aws_account_policy"
 
+    @staticmethod
+    def _start(ctx) -> None:
         async def _drive() -> None:
             hooks._task = None
             with (
-                mock.patch.object(_host, "seam_registry", return_value=fake),
                 mock.patch.object(hooks, "_loop", AsyncMock()),
                 mock.patch.object(hooks.backup_mod, "clear_stop"),
             ):
-                await hooks.on_startup(bound_ctx)
+                await hooks.on_startup(ctx)
             with mock.patch.object(hooks.backup_mod, "signal_stop"):
-                await hooks.on_shutdown(bound_ctx)
+                await hooks.on_shutdown(ctx)
 
         asyncio.run(_drive())
-        assert [(s, a) for s, a, _p in registered] == [
-            ("aws_account_policy", "aws-control"),
-        ]
 
-    def test_a_seam_another_app_holds_is_reported_not_raised(self, bound_ctx):
-        def _refuse(seam, app, provider):
-            raise ValueError(f"seam {seam!r} is already provided by app 'other'")
-
-        fake = SimpleNamespace(
-            SEAM_CREW_RUNTIME="crew_runtime",
-            SEAM_AWS_ACCOUNT_POLICY="aws_account_policy",
-            SEAM_TRANSFER_STAGING="transfer_staging",
-            register=_refuse,
+    def test_on_startup_registers_the_account_policy_through_ctx_seams(self, bound_ctx):
+        registered: list[tuple] = []
+        bound_ctx.seams = SimpleNamespace(
+            register=lambda seam, provider: registered.append((seam, provider))
         )
-        problems = seams.register(fake)
-        assert len(problems) == 1 and "already provided" in problems[0]
+        self._start(bound_ctx)
+        assert registered == [(self.SEAM, seams.PROVIDERS[self.SEAM])]
+        assert bound_ctx.health.status == "healthy"
+
+    def test_the_seam_held_by_this_apps_built_in_copy_is_expected(self, bound_ctx, caplog):
+        """The pinned Kiro Crew ships the built-in copy, which holds the seam under this
+        app's own id (``tests/conftest.py``), so the gateway's ``ctx.seams`` refuses it."""
+        from kiro_crew.apps import seams as host_seams
+
+        with pytest.raises(PermissionError) as refused:
+            bound_ctx.seams.register(self.SEAM, seams.PROVIDERS[self.SEAM])
+        assert _host.seam_holder(refused.value, self.SEAM) == "aws-control"
+        caplog.set_level(logging.INFO, logger=seams.logger.name)
+        self._start(bound_ctx)
+        assert bound_ctx.health.status == "healthy"
+        assert bound_ctx.health.issues == []
+        assert [r.levelno for r in caplog.records if r.name == seams.logger.name] == [logging.INFO]
+        assert "built-in copy" in caplog.text
+        assert host_seams.aws_account_policy() is seams.PROVIDERS[self.SEAM]
+
+    def test_a_seam_another_app_holds_is_a_warning_in_ctx_health(self, bound_ctx, caplog):
+        from kiro_crew.apps import seams as host_seams
+
+        other = ("other-app", object())
+        caplog.set_level(logging.WARNING, logger=hooks.logger.name)
+        with mock.patch.dict(host_seams._providers, {self.SEAM: other}):
+            self._start(bound_ctx)
+        assert bound_ctx.health.status == "degraded"
+        (issue,) = bound_ctx.health.issues
+        assert "'other-app'" in issue and "consent target falls back" in issue
+        warned = [
+            r
+            for r in caplog.records
+            if r.name == hooks.logger.name and "core seam" in r.getMessage()
+        ]
+        assert [r.levelno for r in warned] == [logging.WARNING]
+        assert "'other-app'" in warned[0].getMessage()
+
+    @pytest.mark.parametrize(
+        "refusal",
+        [
+            PermissionError("app 'aws-control' was unloaded since this context was built"),
+            PermissionError("seam 'aws_account_policy' is held, reason unknown"),
+            ValueError("not a seam core declares"),
+        ],
+        ids=["unloaded", "unknown-wording", "undeclared"],
+    )
+    def test_any_other_refusal_is_reported_in_ctx_health(self, bound_ctx, refusal):
+        def _refuse(seam, provider):
+            raise refusal
+
+        bound_ctx.seams = SimpleNamespace(register=_refuse)
+        self._start(bound_ctx)
+        assert bound_ctx.health.status == "degraded"
+        (issue,) = bound_ctx.health.issues
+        assert issue.startswith("a core seam was not registered: aws_account_policy: ")
+
+    def test_a_context_without_ctx_seams_starts_without_it_and_says_so_once(
+        self, bound_ctx, caplog
+    ):
+        bound_ctx.seams = None
+        caplog.set_level(logging.WARNING, logger=seams.logger.name)
+        with (
+            mock.patch.object(seams, "_reported_no_seams", False),
+            mock.patch.object(hooks, "_register_job_runners", AsyncMock()) as runners,
+        ):
+            self._start(bound_ctx)
+            self._start(bound_ctx)
+        assert runners.await_count == 2, "the backup runners still register"
+        assert bound_ctx.health.status == "healthy"
+        said = [r for r in caplog.records if r.name == seams.logger.name]
+        assert len(said) == 1 and "ctx.seams" in said[0].getMessage()
+
+    def test_the_holder_is_read_from_the_gateways_whole_sentence_only(self):
+        held = "seam 'aws_account_policy' is already provided by app 'other-app'"
+        assert _host.seam_holder(PermissionError(held), self.SEAM) == "other-app"
+        for refusal in (
+            PermissionError(held + "; and more"),
+            PermissionError("note: " + held),
+            PermissionError(held, "a second argument"),
+            ValueError(held),
+        ):
+            assert _host.seam_holder(refusal, self.SEAM) is None, refusal
+        assert _host.seam_holder(PermissionError(held), "stopped_loop_tombstone") is None
+
+    def test_the_adopted_tree_hook_registers_nothing(self):
+        """Kiro Crew's one-time seam load calls it with no context, where the account
+        policy cannot answer, so the policy is registered through ``ctx.seams`` only."""
+        registry = mock.Mock()
+        assert seams.register(registry) == []
+        assert registry.mock_calls == []
 
     def test_on_startup_on_a_host_without_the_seams_starts_nothing(self):
         ctx = harness.make_ctx(sdk_level=1)
@@ -249,8 +327,51 @@ class TestStartup:
         """The crew container runtime, its image producers, its suite and the crew bundle
         are Kiro Crew's (``kiro_crew.crew_image``, ``kirocrew crew-bundle``): this tree
         ships no copy of any of them, and no provider answers ``crew_runtime``."""
-        assert "SEAM_CREW_RUNTIME" not in seams.PROVIDERS
+        assert set(seams.PROVIDERS) == {"aws_account_policy"}
         assert not list((Path(__file__).resolve().parents[1] / "crew").rglob("*.py"))
+
+
+class TestRestrictedSession:
+    """Every write asks the gateway's ``ctx.is_restricted_session`` about the session the
+    request names (``_host.is_restricted_session``)."""
+
+    @staticmethod
+    def _request(key: str | None) -> web.Request:
+        headers = {} if key is None else {_host.SESSION_KEY_HEADER: key}
+        return make_mocked_request(
+            "POST", f"{harness.PREFIX}/drive/x", headers=headers, app=web.Application()
+        )
+
+    @pytest.mark.parametrize("key", [None, "", "   "], ids=["absent", "empty", "blank"])
+    def test_a_request_that_names_no_session_is_not_asked_about_one(self, bound_ctx, key):
+        check = AsyncMock(return_value=True)
+        bound_ctx.is_restricted_session = check
+        assert asyncio.run(_host.is_restricted_session(self._request(key))) is False
+        check.assert_not_awaited()
+
+    @pytest.mark.parametrize("answer", [True, False])
+    def test_a_request_that_names_one_gets_the_gateways_answer(self, bound_ctx, answer):
+        check = AsyncMock(return_value=answer)
+        bound_ctx.is_restricted_session = check
+        request = self._request("dashboard:ui")
+        assert asyncio.run(_host.is_restricted_session(request)) is answer
+        check.assert_awaited_once_with(request)
+
+    def test_without_the_seam_a_named_session_is_restricted(self, bound_ctx):
+        _host.bind(SimpleNamespace())
+        try:
+            assert asyncio.run(_host.is_restricted_session(self._request("dashboard:ui"))) is True
+        finally:
+            _host.bind(bound_ctx)
+
+    @pytest.mark.parametrize(
+        "check",
+        [AsyncMock(side_effect=RuntimeError("store unreadable")), AsyncMock(return_value=None)],
+        ids=["raises", "no-answer"],
+    )
+    def test_a_check_that_fails_or_does_not_answer_is_restricted(self, bound_ctx, check):
+        bound_ctx.is_restricted_session = check
+        assert asyncio.run(_host.is_restricted_session(self._request("dashboard:ui"))) is True
 
 
 class TestConsentCard:

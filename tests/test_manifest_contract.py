@@ -17,9 +17,9 @@ over unchanged:
   ``minKiroCrewVersion`` exports (a named import of a missing export fails the
   whole bundle at load);
 - ``minKiroCrewVersion`` set to the first Kiro Crew release line with every seam
-  the tree names: App Kit level 61, the backend SDK's error classes, which the
-  backend also checks for itself (``_host.REQUIRED_SDK_LEVEL``), above
-  ``ctx.aws_cli.harden_bucket`` (level 51).
+  the tree names: App Kit level 66, ``ctx.seams``, which the backend also checks for
+  itself (``_host.REQUIRED_SDK_LEVEL``), above the backend SDK's error classes
+  (level 61) and ``ctx.aws_cli.harden_bucket`` (level 51).
 """
 
 from __future__ import annotations

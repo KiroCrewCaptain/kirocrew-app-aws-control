@@ -1110,6 +1110,8 @@ class TestDriveGuards:
         assert _payload(status)["exists"] is False
 
     def test_every_mutation_refuses_a_restricted_session(self):
+        # The request names the dashboard's own session, which the gateway's check
+        # recognizes; its restricted-mode half then answers restricted.
         handlers = _registered()
         with (
             mock.patch.object(routes_mod, "is_app_enabled", return_value=True),
@@ -1125,7 +1127,9 @@ class TestDriveGuards:
                     info["account"] = ACCOUNT
                 if "{id}" in path:
                     info["id"] = "x"
-                req = _request(method, concrete, match_info=info)
+                req = _request(
+                    method, concrete, match_info=info, headers={"X-Session-Key": "dashboard:ui"}
+                )
                 req.json = AsyncMock(return_value={})  # type: ignore[method-assign]
                 resp = asyncio.run(handlers[(method, path)](req))  # type: ignore[operator]
                 assert resp.status == 403, (method, path)
