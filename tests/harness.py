@@ -10,10 +10,12 @@ prefix, so a test request uses the URL a dashboard request uses.
 ``AuditSDK`` and ``ScrubSDK`` (Kiro Crew is a pinned test dependency), the host's
 own owner gate, a lifecycle whose ``is_enabled`` asks the host's install
 record, so a fresh test home reads the app as off, as it did for the built-in,
-the host's real ``ctx.aws_profiles`` and ``ctx.artifact_library``, which
-:func:`host_data_granted` admits as an install whose owner approved this
-manifest's ``permissions.hostData``, and :class:`FakeAwsCli` as ``ctx.aws_cli``,
-which checks every call by the gateway's own rules.
+the host's real ``ctx.aws_profiles``, ``ctx.artifact_library`` and
+``ctx.host_exports`` (:class:`HostExports`), which :func:`host_data_granted` admits as
+an install whose owner approved this manifest's ``permissions.hostData``, and
+:class:`FakeAwsCli` as ``ctx.aws_cli``, which checks every call by the gateway's own
+rules. :func:`gateway_snapshot` stands in for the snapshot engine the gateway's
+export runs.
 """
 
 from __future__ import annotations
@@ -74,6 +76,7 @@ class FakeCtx:
     aws_profiles: Any = None
     artifact_library: Any = None
     aws_cli: Any = None
+    host_exports: Any = None
     health: FakeHealth = field(default_factory=FakeHealth)
     fixed_data_dir: Path | None = None
 
@@ -112,7 +115,88 @@ def make_ctx(**overrides: Any) -> FakeCtx:
         "aws_cli": FakeAwsCli(),
     }
     values.update(overrides)
-    return FakeCtx(**values)
+    ctx = FakeCtx(**values)
+    if "host_exports" not in overrides:
+        ctx.host_exports = HostExports(lambda: ctx.data_dir)
+    return ctx
+
+
+class HostExports:
+    """``ctx.host_exports`` (App Kit level 41): the host's own ``HostExportsSDK``.
+
+    Built per call over :attr:`FakeCtx.data_dir` as it reads then, because the built-in's
+    suite moves ``KIROCREW_HOME`` per test, so each export is written into the
+    ``exports`` folder of the data directory the app reads at the same moment. The
+    grant, the masked staging, the snapshot's redaction step, the sessions walk and the
+    exclusive write into ``exports`` are the gateway's own; :func:`gateway_snapshot`
+    replaces the snapshot engine and its redaction step.
+    """
+
+    def __init__(self, data_dir: Callable[[], Path]) -> None:
+        self._data_dir = data_dir
+
+    def _sdk(self) -> Any:
+        from kiro_crew.apps.host_exports_sdk import HostExportsSDK
+
+        return HostExportsSDK(APP_NAME, self._data_dir())
+
+    def snapshot(self) -> dict[str, Any]:
+        return self._sdk().snapshot()
+
+    def sessions(self, *, cli: bool = False, conversations: bool = False) -> dict[str, Any]:
+        return self._sdk().sessions(cli=cli, conversations=conversations)
+
+
+@contextlib.contextmanager
+def gateway_snapshot(
+    build: Callable[[list[str]], int],
+    redact: Callable[[Path, Path], Path] | None = None,
+) -> Iterator[dict[str, list[Any]]]:
+    """The snapshot engine ``ctx.host_exports.snapshot`` runs, with *build* making the bundle.
+
+    *build* is handed the argv the gateway hands ``snapshot.snapshot_main`` (its own
+    masked staging directory, then ``--keep 1``), writes a ``kirocrew-snapshot-*.tar.gz``
+    there and answers the exit code. The redaction step
+    (``snapshot.redacted_bundle_copy``) is *redact*, ``(bundle, workdir) -> copy``, or by
+    default a pass that finds nothing to change and hands back a byte-identical copy, the
+    way the built-in's suite ran its snapshots with the operator's redaction switch off.
+    A test that needs the gateway's real redaction patches neither and builds a real
+    bundle. Yields what ran: ``built`` (each argv), ``redacted`` (each bundle path) and
+    ``for_app`` (each redaction's flag).
+    """
+    import shutil
+    from types import SimpleNamespace
+
+    from kiro_crew import snapshot
+
+    seen: dict[str, list[Any]] = {"built": [], "redacted": [], "for_app": []}
+
+    def _main(argv: list[str], *, scratch_dir: Any = None) -> int:
+        seen["built"].append(list(argv))
+        return build(list(argv))
+
+    def _redaction(outfile: Path, workdir: Path, *, for_app: bool = False) -> Any:
+        seen["redacted"].append(Path(outfile))
+        seen["for_app"].append(for_app)
+        if redact is not None:
+            return redact(Path(outfile), Path(workdir)), SimpleNamespace(total=1)
+        copy = Path(workdir) / f"{Path(outfile).stem}.redacted.tar.gz"
+        shutil.copyfile(outfile, copy)
+        return copy, SimpleNamespace(total=0)
+
+    with (
+        mock.patch.object(snapshot, "snapshot_main", _main),
+        mock.patch.object(snapshot, "redacted_bundle_copy", _redaction),
+    ):
+        yield seen
+
+
+def exports_left(ctx: Any = None) -> list[str]:
+    """The names in the bound context's ``<data_dir>/exports`` folder, sorted."""
+    from backend import _host
+
+    folder = Path((ctx or _host.context()).data_dir) / "exports"
+    return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
 
 
 class FakeAwsCli:

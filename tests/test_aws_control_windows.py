@@ -123,9 +123,10 @@ def test_sessions_is_reported_unavailable_when_the_traversal_cannot_be_pinned(mo
 
 
 def test_snapshot_stays_available_on_every_platform(monkeypatch):
-    """The snapshot backup goes through the standard library's ``tarfile`` and
-    never needs a pinned descent, so the sessions refusal must not take it down
-    with it -- losing the nightly backup on Windows would be a real regression.
+    """The snapshot backup is the gateway's export and walks no tree of its own, so
+    the sessions refusal must not take it down with it: whether a snapshot can be
+    made on this platform is the gateway's to answer, and its refusal names itself
+    in the run.
     """
     monkeypatch.setattr(backup_mod, "_CAN_PIN_TRAVERSAL", False)
     assert backup_mod.kind_unavailable_reason(backup_mod.KIND_SNAPSHOT) is None

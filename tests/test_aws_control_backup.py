@@ -19,6 +19,7 @@ import pytest
 from aws_control_backup_helpers import (
     ACCOUNT,
 )
+from harness import gateway_snapshot
 
 from backend import backup
 
@@ -177,14 +178,14 @@ class TestRunSnapshotBackup:
         yield
 
     def test_failed_snapshot_build_raises_before_any_upload(self):
-        # A non-zero rc from the snapshot engine must abort with a clear error
-        # and never reach authorization or put_file.
+        # A non-zero rc from the snapshot engine the gateway runs must abort with a
+        # clear error and never reach authorization or put_file.
         with (
-            mock.patch.object(backup, "snapshot_main", return_value=3),
+            gateway_snapshot(lambda argv: 3),
             mock.patch.object(backup, "_authorize_upload") as authz,
             mock.patch.object(backup.storage, "put_file") as put_file,
         ):
-            with pytest.raises(RuntimeError, match="snapshot build failed"):
+            with pytest.raises(RuntimeError, match=r"snapshot export \(snapshot_failed\)"):
                 backup.run_snapshot_backup(
                     ACCOUNT, "p", "us-west-2", "bkt", caller=backup.CALLER_OWNER
                 )
@@ -192,13 +193,14 @@ class TestRunSnapshotBackup:
         put_file.assert_not_called()
 
     def test_snapshot_build_producing_no_archive_raises(self):
-        # rc==0 but the engine left no tarball in the temp dir: the glob is
-        # empty and the run must fail rather than push nothing.
+        # rc==0 but the engine left no tarball in the gateway's staging dir: the
+        # gateway's glob is empty, it refuses, and the run must fail rather than
+        # push nothing.
         with (
-            mock.patch.object(backup, "snapshot_main", return_value=0),
+            gateway_snapshot(lambda argv: 0),
             mock.patch.object(backup.storage, "put_file") as put_file,
         ):
-            with pytest.raises(RuntimeError, match="produced no archive"):
+            with pytest.raises(RuntimeError, match=r"snapshot export \(snapshot_failed\)"):
                 backup.run_snapshot_backup(
                     ACCOUNT, "p", "us-west-2", "bkt", caller=backup.CALLER_OWNER
                 )
@@ -216,7 +218,7 @@ class TestRunSnapshotBackup:
             return 0
 
         with (
-            mock.patch.object(backup, "snapshot_main", side_effect=fake_snapshot),
+            gateway_snapshot(fake_snapshot),
             mock.patch.object(backup, "_authorize_upload") as authz,
             mock.patch.object(backup.storage, "put_file", return_value="v-test") as put_file,
         ):
@@ -285,7 +287,7 @@ class TestRunSnapshotBackup:
                 raise RuntimeError("label push failed")
 
         with (
-            mock.patch.object(backup, "snapshot_main", side_effect=fake_snapshot),
+            gateway_snapshot(fake_snapshot),
             mock.patch.object(backup, "_authorize_upload"),
             mock.patch.object(backup.storage, "put_file", side_effect=fake_put),
         ):

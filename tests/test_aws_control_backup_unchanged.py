@@ -3,7 +3,8 @@
 * ``TestTreeFingerprint`` pins the mechanism: each normalization ignores exactly
   the value it claims to, and a neighbouring value still counts.
 * ``TestRealBundleAssumption`` builds two real bundles, so a second volatile field in
-  ``snapshot_build.py`` turns CI red instead of silently disabling the skip.
+  ``snapshot_build.py`` turns CI red instead of silently disabling the skip, and runs
+  the gateway's own redaction over them, the copy that actually leaves.
 * ``TestUnchangedBaseline`` and the run-path classes pin the decision both ways:
   every skip test has a sibling that uploads when something moved.
 """
@@ -22,8 +23,10 @@ from typing import Any, Optional
 from unittest import mock
 
 import pytest
+from harness import gateway_snapshot
 
 from kiro_crew import pinned_fs
+from kiro_crew import snapshot as snapshot_engine
 from backend import backup
 
 ACCOUNT = "111122223333"
@@ -311,16 +314,25 @@ def _manifest_field(archive: Path, field: str) -> Any:
 def _build_real_bundle(out: Path) -> Path:
     """Build one real snapshot bundle into *out* and return the archive it wrote.
 
-    The by-name walk flag is added only where the platform cannot pin, as production
-    requires. Both sides of every comparison come through here because the fingerprint
+    The gateway's own engine (``kiro_crew.snapshot``), the one ``ctx.host_exports``
+    runs. The by-name walk flag is added only where the platform cannot pin, which the
+    gateway's export never asks for; it is here so the property is measured in that
+    mode too. Both sides of every comparison come through here because the fingerprint
     keeps the manifest's ``staging`` field.
     """
     out.mkdir(parents=True, exist_ok=True)
     argv = [str(out), "--keep", "1"]
     if not pinned_fs.supports_pinned_tree_walk():
         argv.append("--allow-unpinned-staging")
-    assert backup.snapshot_main(argv) == 0
+    assert snapshot_engine.snapshot_main(argv) == 0
     return sorted(out.glob("kirocrew-snapshot-*.tar.gz"))[-1]
+
+
+def _redacted_export(bundle: Path, work: Path) -> Path:
+    """The copy of *bundle* the gateway's snapshot export hands the app: its redaction pass."""
+    work.mkdir(parents=True)
+    redacted, _report = snapshot_engine.redacted_bundle_copy(bundle, work, for_app=True)
+    return redacted
 
 
 @pytest.fixture
@@ -377,6 +389,31 @@ class TestRealBundleAssumption:
         assert _manifest_field(first, "staging") == expected_mode
         assert backup._tree_fingerprint(first, volatile_root=True) == backup._tree_fingerprint(
             second, volatile_root=True
+        )
+
+    def test_two_redacted_exports_of_one_unchanged_tree_share_a_fingerprint(
+        self, tmp_path, monkeypatch
+    ):
+        # What the snapshot run fingerprints is the gateway's redacted export, not the
+        # engine's bundle: the redaction pass unpacks the bundle, rewrites what it must,
+        # stamps the manifest with its report and packs it again. The skip only fires if
+        # that pass adds no volatile value of its own, so it is measured here over the
+        # real pass, and a moved tree must still read as moved through it.
+        home = tmp_path / "home"
+        (home / "workspace").mkdir(parents=True)
+        (home / "workspace" / "note.md").write_text("hello\n", encoding="utf-8")
+        monkeypatch.setenv("KIROCREW_HOME", str(home))
+
+        first = _redacted_export(_build_real_bundle(tmp_path / "one"), tmp_path / "w1")
+        second = _redacted_export(_build_real_bundle(tmp_path / "two"), tmp_path / "w2")
+        assert backup._tree_fingerprint(first, volatile_root=True) == backup._tree_fingerprint(
+            second, volatile_root=True
+        )
+
+        (home / "workspace" / "note.md").write_text("changed\n", encoding="utf-8")
+        third = _redacted_export(_build_real_bundle(tmp_path / "three"), tmp_path / "w3")
+        assert backup._tree_fingerprint(first, volatile_root=True) != backup._tree_fingerprint(
+            third, volatile_root=True
         )
 
     def test_a_real_bundle_whose_tree_moved_does_not_match(self, tmp_path, monkeypatch):
@@ -914,7 +951,7 @@ class TestRunSnapshotBackupSkip:
 
     def _seed_first_run(self, body: bytes = b"hello") -> dict[str, Any]:
         with (
-            mock.patch.object(backup, "snapshot_main", side_effect=_fake_snapshot(body)),
+            gateway_snapshot(_fake_snapshot(body)),
             mock.patch.object(backup, "_authorize_upload"),
             mock.patch.object(backup.storage, "put_file", return_value="v1"),
         ):
@@ -935,7 +972,7 @@ class TestRunSnapshotBackupSkip:
         # looking like an ordinary successful backup.
         first = self._seed_first_run()
         with (
-            mock.patch.object(backup, "snapshot_main", side_effect=_fake_snapshot(b"hello")),
+            gateway_snapshot(_fake_snapshot(b"hello")),
             mock.patch.object(backup, "_authorize_upload") as authz,
             mock.patch.object(backup.storage, "put_file") as put_file,
             self._head_matching(first),
@@ -979,7 +1016,7 @@ class TestRunSnapshotBackupSkip:
 
         caplog.set_level("INFO", logger=backup.__name__)
         with (
-            mock.patch.object(backup, "snapshot_main", side_effect=_fake_snapshot(b"hello")),
+            gateway_snapshot(_fake_snapshot(b"hello")),
             mock.patch.object(backup, "_authorize_upload"),
             mock.patch.object(backup.storage, "put_file", return_value="v2") as put_file,
             mock.patch.object(backup, "_unchanged_baseline", side_effect=move_after_probe),
@@ -1005,7 +1042,7 @@ class TestRunSnapshotBackupSkip:
         # test above while having turned the backup off.
         self._seed_first_run(b"hello")
         with (
-            mock.patch.object(backup, "snapshot_main", side_effect=_fake_snapshot(b"different")),
+            gateway_snapshot(_fake_snapshot(b"different")),
             mock.patch.object(backup, "_authorize_upload"),
             mock.patch.object(backup.storage, "put_file", return_value="v2") as put_file,
             mock.patch.object(
@@ -1034,7 +1071,7 @@ class TestRunSnapshotBackupSkip:
         first = self._seed_first_run()
         backup.set_nightly(ACCOUNT, True)
         with (
-            mock.patch.object(backup, "snapshot_main", side_effect=_fake_snapshot(b"hello")),
+            gateway_snapshot(_fake_snapshot(b"hello")),
             mock.patch.object(backup, "_authorize_upload"),
             mock.patch.object(backup.storage, "put_file") as put_file,
             self._head_matching(first),
@@ -1052,7 +1089,7 @@ class TestRunSnapshotBackupSkip:
         # present.
         first = self._seed_first_run()
         with (
-            mock.patch.object(backup, "snapshot_main", side_effect=_fake_snapshot(b"hello")),
+            gateway_snapshot(_fake_snapshot(b"hello")),
             mock.patch.object(backup, "_authorize_upload"),
             mock.patch.object(backup.storage, "put_file"),
             mock.patch.object(backup, "_prune_remote_archives") as prune,
@@ -1274,10 +1311,9 @@ class TestRetentionComposition:
         monkeypatch.setattr(backup, "_authorize_upload", self.authz)
         monkeypatch.setattr(backup, "_publish_label", lambda *a, **k: None)
         self.snapshot_body = b"hello"
-        monkeypatch.setattr(backup, "snapshot_main", lambda argv: self._build(argv))
-        monkeypatch.setattr(backup.snapshot, "prepare_redacted_copy", lambda *a, **k: None)
         self._builds = 0
-        yield
+        with gateway_snapshot(self._build):
+            yield
 
     def _build(self, argv) -> int:
         self._builds += 1

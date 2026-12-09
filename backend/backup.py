@@ -2,11 +2,13 @@
 
 Two backup kinds, one push path:
 
-* **Snapshot** (the mockup's "Memory & workspace" row): the existing
-  ``kiro_crew.snapshot`` engine builds its portable ``.tar.gz`` (memory,
-  crons, config, skills, workspace, notifications, security — its component
-  set, unchanged), and the archive is pushed to
-  ``backup/snapshots/<install>/<name>.tar.gz``.
+* **Snapshot** (the mockup's "Memory & workspace" row): the gateway builds the
+  portable ``.tar.gz`` its ``kirocrew snapshot`` engine makes (memory, crons, config,
+  skills, workspace, notifications, security — its component set, unchanged), redacts
+  it every time, and writes it into this app's ``exports`` folder
+  (``ctx.host_exports.snapshot``). That redacted archive is staged and pushed to
+  ``backup/snapshots/<install>/<name>.tar.gz``; the app never sees the unredacted
+  bundle.
 * **Sessions archive** (the "Sessions archive" row): one tarball of BOTH
   session halves — ``<data home>/sessions/`` (transcripts + rotated
   archives) and ``<kiro home>/sessions/cli/`` (the CLI replay logs) -- plus a
@@ -106,10 +108,14 @@ from pathlib import Path
 from types import ModuleType as _ModuleType
 from typing import Any
 
-from ._host import snapshot
 from . import accounts as accounts_mod
 from . import storage
-from .backup_parts.archive_inputs import _add_tree, _open_pinned_archive_fd
+from .backup_parts.archive_inputs import (
+    _add_tree,
+    _gateway_export,
+    _open_pinned_archive_fd,
+    _take_export,
+)
 from .backup_parts.catalog import other_install_ids
 from .backup_parts.conversations import (
     _ConversationExport,
@@ -157,7 +163,6 @@ from .backup_parts.uploads import (
 )
 from ._host import data_home, kiro_sessions_dir
 from ._host import SESSIONS_DIR_NAME
-from ._host import snapshot_main
 
 logger = logging.getLogger(__name__)
 
@@ -254,10 +259,15 @@ def _publish_label(
         )
 
 
+#: The name the snapshot export is staged under. Each run stages into a private
+#: directory of its own, and the pushed key carries its own stamp, so one name serves.
+_SNAPSHOT_STAGED_NAME = "kirocrew-snapshot.tar.gz"
+
+
 def run_snapshot_backup(
     account: str, profile: str, region: str, bucket: str, *, caller: str
 ) -> dict[str, Any]:
-    """Build a snapshot archive and push it. Returns the run record."""
+    """Stage the gateway's redacted snapshot export and push it. Returns the run record."""
     from ._host import aws_cli
 
     identity = install_identity()
@@ -266,54 +276,31 @@ def run_snapshot_backup(
     # upload body from.
     with aws_cli().staging("kc-backup-") as staged:
         tmp_dir, dir_fd = Path(staged.path), staged.dir_fd
-        tmp = str(tmp_dir)
-        rc = snapshot_main([tmp, "--keep", "1"])
-        if rc != 0:
-            raise RuntimeError(f"snapshot build failed (rc={rc})")
-        archives = sorted(Path(tmp).glob("kirocrew-snapshot-*.tar.gz"))
-        if not archives:
-            raise RuntimeError("snapshot build produced no archive")
-        archive = archives[-1]
-        # The bytes that LEAVE are redacted when the operator has opted in; the local
-        # bundle is never touched. This is the one part of an off-host backup the app does
-        # not own: the bucket, its hardening, the consent grant and the transport are all
-        # here, but rewriting the payload is the snapshot format's own business, so the
-        # snapshot module owns it and this is where it attaches.
-        #
-        # Deliberately BEFORE `_authorize_upload` and the push: a redaction that cannot be
-        # completed must stop the upload rather than fall through to sending the bundle
-        # unredacted, and `RedactionFailed` carries the reason (an unprovable payload
-        # database, a file that is not text, an unreadable switch) for the caller to
-        # surface. `tmp` is this function's own directory and is removed with it, so the
-        # redacted copy never outlives the push.
-        redacted = snapshot.prepare_redacted_copy(archive, Path(tmp), list(snapshot.COMPONENTS))
-        payload = redacted or archive
-        # Take hold of the payload ONCE, and read nothing by name afterwards. Both
-        # files here are created by another module (``snapshot_main`` and
-        # ``prepare_redacted_copy``), so the earliest this run can pin one is now --
-        # but from here the entry-set digest, the size, the body digest and the AWS
-        # CLI's body all come from this descriptor. A name resolved once per step in
-        # a directory a same-UID process can write is a different answer per step,
-        # and a file swapped between two of them makes the upload carry bytes
-        # nothing measured. ``_open_pinned_archive_fd`` also refuses a link or a
-        # multiply-named file AT the name, which is what a bundle replaced before
-        # this point would be.
-        verified_fd = _open_pinned_archive_fd(tmp_dir, dir_fd, payload.name)
-        # The snapshot body is a NAMED on-disk file ``snapshot_main`` /
-        # ``prepare_redacted_copy`` write, so it is held by pinning its INODE
-        # (``_open_pinned_archive_fd``: O_NOFOLLOW + S_ISREG + st_nlink == 1 + owner),
-        # plus a deny-write open on Windows and the post-transfer ``_assert_same_file``
-        # inode backstop. The size, both fingerprints and the upload all read THIS one
-        # descriptor, so no step re-resolves the name. Its CONTENT is not held
-        # unrewritable in place: a same-UID writer the staging census cannot see could
-        # rewrite the file before the transfer finishes. Holding the content for the
-        # whole transfer needs the producer to write into a descriptor it never lets a
-        # name reach, which this inode pin does not provide for either kind.
-        payload_fd = verified_fd
+        # The gateway builds the snapshot, redacts it, and writes the redacted archive
+        # into this app's ``exports`` folder (``ctx.host_exports.snapshot``). Redaction
+        # is the gateway's and runs every time: the operator's upload switch does not
+        # apply to an app's copy, and a bundle that cannot be shown clean is refused
+        # there, before anything is written. A refusal raises here, before
+        # `_authorize_upload` and the push, so nothing is staged and nothing leaves.
+        answer = _gateway_export(KIND_SNAPSHOT)
+        # Take hold of the payload ONCE, and read nothing by name afterwards. The
+        # export is staged where the gateway's AWS CLI may read an upload body and
+        # pinned (``_take_export``, through ``_open_pinned_archive_fd``: O_NOFOLLOW +
+        # S_ISREG + st_nlink == 1 + owner), and its size and SHA-256, read through that
+        # descriptor, must be the ones the gateway answered for the file it wrote. From
+        # here the entry-set digest, the size, the body digest and the AWS CLI's body
+        # all come from this descriptor, so no step re-resolves the name, and a file
+        # swapped between two of them cannot make the upload carry bytes nothing
+        # measured. Its CONTENT is not held unrewritable in place: a same-UID writer the
+        # staging census cannot see could rewrite the file before the transfer
+        # finishes, which the post-transfer ``_assert_same_file`` inode backstop does
+        # not catch either.
+        payload = tmp_dir / _SNAPSHOT_STAGED_NAME
+        payload_fd = _take_export(KIND_SNAPSHOT, answer, tmp_dir, dir_fd, payload.name)
         try:
             # Does this archive carry anything the drive does not already hold? Taken
             # over the PAYLOAD, so it is the bytes that would actually leave that are
-            # compared -- a redaction switch flipped since the last run changes those
+            # compared -- a change in what the gateway's redaction removes changes those
             # without the source tree moving, and this notices.
             #
             # Placed BEFORE `_authorize_upload` deliberately. The gate's contract is
@@ -346,9 +333,9 @@ def run_snapshot_backup(
                     "is uploading a full copy",
                     account,
                 )
-            # snapshot_main names by second-resolution timestamp; a racing pair
-            # would collide on the key, so the pushed key carries its own
-            # entropy (the _stamp shape) rather than trusting the file name.
+            # The snapshot engine names its bundle by second-resolution timestamp; a
+            # racing pair would collide on the key, so the pushed key carries its own
+            # entropy (the _stamp shape) rather than trusting any file name.
             #
             # The install id is a SEPARATE segment rather than more characters in the
             # file name, and the shape is what buys the listing its answer: one
@@ -1269,7 +1256,19 @@ if _typing.TYPE_CHECKING:
     # from its owner at run time through ``__getattr__`` below, which a checker is not
     # shown, so a misspelled or mis-called ``backup.X`` stays a type error. The
     # composition-contract test pins this list equal to ``_EXPORTS``.
-    from .backup_parts.archive_inputs import _platform_compat, is_link_or_junction  # noqa: F401
+    from .backup_parts.archive_inputs import (  # noqa: F401
+        _COPY_CHUNK,
+        _EXPORT_NAME_RE,
+        _EXPORTS_DIR,
+        _REASON_RE,
+        _SHA256_RE,
+        _copy_fd,
+        _export_fields,
+        _sha256_at,
+        is_link_or_junction,
+        open_file_no_reparse,
+        stat_owned_by_current_user,
+    )
     from .backup_parts.catalog import (  # noqa: F401
         _MAX_LISTING_PAGES,
         MAX_OTHER_INSTALLS,

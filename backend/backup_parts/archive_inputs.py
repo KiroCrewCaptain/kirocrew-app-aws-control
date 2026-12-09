@@ -1,19 +1,27 @@
 """What both archive builders read from disk, each through a pinned descriptor.
 
-:func:`_open_pinned_archive_fd` opens the staged archive a run fingerprints and uploads,
-and proves it is a singly-named regular file of this process's own. :func:`_add_tree`
-adds one session tree under its archive root, the screened entry to
-``traversal._add_pinned``; the link-screen baseline declares it as a site of this module.
+:func:`_gateway_export` asks the gateway for its redacted copy (``ctx.host_exports``), and
+:func:`_take_export` stages that copy where the gateway's AWS CLI may read an upload body,
+then proves the staged file holds the bytes the gateway wrote, through the descriptor
+:func:`_open_pinned_archive_fd` opens on it. That descriptor is also the proof the staged
+archive is a singly-named regular file of this process's own. :func:`_add_tree` adds one
+session tree under its archive root, the screened entry to ``traversal._add_pinned``; the
+link-screen baseline declares it as a site of this module.
 """
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
+import re
 import stat
 import tarfile
 from pathlib import Path
+from typing import Any
 
-from .._host import platform_compat as _platform_compat
+from . import _FACADE_MODULE
+from .fingerprints import _read_at
 from .traversal import (
     _CAN_PIN_TRAVERSAL,
     _NO_PINNING_REASON,
@@ -22,54 +30,200 @@ from .traversal import (
     _add_pinned,
 )
 from .._host import is_link_or_junction
+from .._host import open_file_no_reparse, stat_owned_by_current_user
+
+logger = logging.getLogger(_FACADE_MODULE)
+
+
+#: The folder under this app's data directory the gateway writes every export into.
+_EXPORTS_DIR = "exports"
+
+
+#: An export's file name as the gateway makes one: ``<kind>-<UTC stamp>-<8 hex>.tar.gz``.
+#: Matched in full before the name is opened or removed, so a name the gateway did not
+#: make never reaches either.
+_EXPORT_NAME_RE = re.compile(r"(?P<kind>[a-z]+)-\d{8}T\d{6}Z-[0-9a-f]{8}\.tar\.gz\Z")
+
+
+_SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
+
+
+#: A refusal's ``reason`` as the gateway codes one, the only form a run record repeats.
+_REASON_RE = re.compile(r"[a-z_]{1,64}\Z")
+
+
+_COPY_CHUNK = 1024 * 1024
+
+
+def _gateway_export(kind: str, **flags: bool) -> Any:
+    """The gateway's redacted *kind* export: ``ctx.host_exports.<kind>(**flags)`` (level 41).
+
+    The gateway builds the archive itself, redacts it every time, and writes it into
+    this app's ``exports`` folder; the answer names it (``name``, ``size``, ``sha256``).
+    Blocking and long, so it runs on the job's own thread. Fails closed: a context
+    without the seam raises ``HostUnavailable``, and a refusal (the entry not declared
+    or not approved, the app off, a snapshot that could not be built or redacted) is a
+    ``RuntimeError`` naming the gateway's code. Either way the gateway wrote nothing and
+    nothing is staged, so nothing can be sent.
+    """
+    from .._host import host_exports
+
+    seam = host_exports()
+    try:
+        return getattr(seam, kind)(**flags)
+    except PermissionError as exc:
+        reason = getattr(exc, "reason", "")
+        code = reason if isinstance(reason, str) and _REASON_RE.match(reason) else "refused"
+        raise RuntimeError(
+            f"the gateway refused the {kind} export ({code}), so nothing was sent to AWS"
+        ) from exc
+
+
+def _export_fields(kind: str, answer: Any) -> tuple[str, int, str]:
+    """``(name, size, sha256)`` from the gateway's answer, or ``ValueError``."""
+    if not isinstance(answer, dict):
+        raise ValueError("the gateway's export answer is not a record")
+    name, size, digest = answer.get("name"), answer.get("size"), answer.get("sha256")
+    matched = _EXPORT_NAME_RE.match(name) if isinstance(name, str) else None
+    if matched is None or matched["kind"] != kind:
+        raise ValueError(f"the gateway's answer names no {kind} export")
+    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+        raise ValueError("the gateway's export answer carries no size")
+    if not isinstance(digest, str) or not _SHA256_RE.match(digest):
+        raise ValueError("the gateway's export answer carries no SHA-256")
+    return name, size, digest
+
+
+def _copy_fd(source: int, target: int) -> None:
+    while chunk := os.read(source, _COPY_CHUNK):
+        view = memoryview(chunk)
+        while view:
+            view = view[os.write(target, view) :]
+
+
+def _sha256_at(fd: int) -> str:
+    """The SHA-256 of *fd*'s bytes, read at explicit offsets (its position is left alone)."""
+    digest = hashlib.sha256()
+    offset = 0
+    while chunk := _read_at(fd, _COPY_CHUNK, offset):
+        digest.update(chunk)
+        offset += len(chunk)
+    return digest.hexdigest()
+
+
+def _take_export(kind: str, answer: Any, staging: Path, dir_fd: int, staged_name: str) -> int:
+    """Stage the gateway's *kind* export as *staged_name*, and answer a descriptor on it.
+
+    The gateway wrote the export into ``<this app's data dir>/exports/`` (the ``data_dir``
+    it gave the context, never a path the app chose). The AWS CLI reads an upload body
+    only from a live ``ctx.aws_cli.staging`` directory, so the export is copied into
+    *staging*, created exclusively relative to *dir_fd*, and the copy in ``exports`` is
+    removed whatever happens next, so a redacted copy does not outlive the run.
+
+    The staged copy is then opened ONCE through :func:`_open_pinned_archive_fd` and
+    proved to be the export: its size and its SHA-256, read through that descriptor,
+    must be the ones the gateway answered for the file it wrote. Only then is the
+    descriptor handed back, and the fingerprints and the upload all read it. A copy
+    that differs (a file swapped in at the name, a short copy) raises ``ValueError``
+    with the descriptor closed, so no byte the gateway did not export can be uploaded.
+    The staged file goes with *staging*.
+
+    Both opens refuse a link at the final name in the open itself: relative to a
+    no-follow descriptor on ``exports`` on a host with ``dir_fd``, and through the
+    backend SDK's ``open_file_no_reparse`` without one (Windows). The Windows arm is
+    unreachable from a real gateway, which refuses both exports there (no
+    descriptor-pinned staging for the snapshot, no pinned walk for the sessions), and is
+    kept so the same proof runs wherever an export is handed over.
+    """
+    from .._host import app_data_dir
+
+    name, size, digest = _export_fields(kind, answer)
+    exports = app_data_dir() / _EXPORTS_DIR
+    read_flags = os.O_RDONLY | _O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+    write_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | getattr(os, "O_BINARY", 0)
+    pinned = os.open in os.supports_dir_fd
+    exports_fd = os.open(str(exports), os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW) if pinned else -1
+    try:
+        if pinned:
+            source = os.open(name, read_flags, dir_fd=exports_fd)
+        else:
+            source = open_file_no_reparse(exports / name)
+        try:
+            if not stat.S_ISREG(os.fstat(source).st_mode):
+                raise ValueError("the gateway's export is not a regular file")
+            if pinned:
+                target = os.open(staged_name, write_flags, 0o600, dir_fd=dir_fd)
+            else:
+                target = os.open(os.path.join(str(staging), staged_name), write_flags, 0o600)
+            try:
+                _copy_fd(source, target)
+            finally:
+                os.close(target)
+        finally:
+            os.close(source)
+    finally:
+        try:
+            if pinned:
+                os.unlink(name, dir_fd=exports_fd)
+            else:
+                os.unlink(exports / name)
+        except OSError:
+            logger.warning(
+                "aws-control: the gateway's %s export could not be removed from this app's "
+                "exports folder after it was staged",
+                kind,
+            )
+        if pinned:
+            os.close(exports_fd)
+    fd = _open_pinned_archive_fd(staging, dir_fd, staged_name)
+    try:
+        if os.fstat(fd).st_size != size or _sha256_at(fd) != digest:
+            raise ValueError(f"the staged {kind} archive is not the export the gateway wrote")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def _open_pinned_archive_fd(staging: Path, dir_fd: int, name: str) -> int:
     """Open an EXISTING ``name`` under *dir_fd* and prove it is a file of its own.
 
-    Both backup kinds build their archive BY NAME in the pinned staging directory --
-    ``snapshot_main`` / :func:`snapshot.prepare_redacted_copy` for the snapshot, the
-    tar for the sessions archive -- so the earliest a run can take hold of the file is
-    after it exists. The three checks (``O_NOFOLLOW`` + ``S_ISREG`` + ``st_nlink ==
-    1`` + owner) are taken here so the fingerprints and the upload share one
-    already-proven descriptor.
+    Both backup kinds stage their archive BY NAME in the pinned staging directory --
+    :func:`_take_export` copies the gateway's snapshot export there, and the sessions
+    path writes its tar there -- so the earliest a run can take hold of the file is
+    after it exists. The checks (``O_NOFOLLOW`` + ``S_ISREG`` + ``st_nlink == 1`` +
+    owner) are taken here so the fingerprints and the upload share one already-proven
+    descriptor.
 
     *staging* is the directory the descriptor pins, consulted only where ``os.open``
-    cannot take a ``dir_fd`` -- which on a real host means Windows. Both backup kinds
-    reach this helper: the snapshot path pins the file ``snapshot_main`` wrote, and
-    the sessions path pins the tar it just built in the gateway's staging directory
-    (``ctx.aws_cli.staging``).
-    On Windows (no ``dir_fd``) the ``staging``-relative arm opens the name with a
-    reparse-point refusal and a deny-write share, so the file cannot be followed
-    through a link and no other writer can open it while it is read.
+    cannot take a ``dir_fd`` -- which on a real host means Windows. There the name is
+    opened through the backend SDK's ``open_file_no_reparse``, which refuses a reparse
+    point at the name in the open itself, and the pinned directory handle holds the path
+    in place (a pinned directory can be neither renamed nor deleted). No real host
+    reaches that arm: the gateway refuses the snapshot export on Windows and the
+    sessions archive refuses there too, so no archive is staged there.
 
     Raises ``OSError`` when the name is a symlink (``O_NOFOLLOW``) and
     ``ValueError`` when the descriptor is not a singly-named regular file owned by
     this process.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    if _platform_compat.IS_POSIX:
-        flags |= getattr(os, "O_NONBLOCK", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     if os.open in os.supports_dir_fd:
         fd = os.open(name, flags, dir_fd=dir_fd)
     else:
-        # Windows (and any platform with no ``dir_fd`` support). The payload was
-        # created and closed in the pinned staging directory before this runs; the
-        # reparse-point refusal + deny-write here opens that existing name without
-        # following a link and without letting another writer in while it is read.
-        # The pinned directory handle holds the path itself (a pinned directory can
-        # be neither renamed nor deleted), so the name cannot be re-pointed between
-        # the build and this open.
-        fd = _platform_compat.open_file_no_reparse(
-            os.path.join(str(staging), name), deny_write=True
-        )
+        fd = open_file_no_reparse(os.path.join(str(staging), name))
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("the staged archive is not a regular file")
         if info.st_nlink != 1:
             raise ValueError("the staged archive has more than one name")
-        if not _platform_compat.stat_owned_by_current_user(info):
+        if not stat_owned_by_current_user(info):
             raise ValueError("the staged archive is owned by another user")
     except Exception:
         os.close(fd)

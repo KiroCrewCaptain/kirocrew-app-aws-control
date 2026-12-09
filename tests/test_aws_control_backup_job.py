@@ -799,7 +799,7 @@ class TestRunnerAuthorization:
         with (
             _resolvable(),
             mock.patch.object(backup.storage, "find_drive", return_value=BUCKET),
-            mock.patch.object(backup, "snapshot_main", side_effect=fake_snapshot),
+            harness.gateway_snapshot(fake_snapshot),
             mock.patch.object(backup, "_redact_for_upload", create=True, side_effect=lambda p: p),
             mock.patch(
                 "backend._host._checked",
@@ -988,7 +988,7 @@ class TestLedgerSurvives:
             _resolvable(),
             _authorized(),
             mock.patch.object(backup.storage, "find_drive", return_value=BUCKET),
-            mock.patch.object(backup, "snapshot_main", side_effect=fake_snapshot),
+            harness.gateway_snapshot(fake_snapshot),
             mock.patch.object(backup, "_authorize_upload"),
             mock.patch.object(backup.storage, "put_file", return_value="v-test"),
         ):

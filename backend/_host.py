@@ -35,19 +35,24 @@ the app takes from the gateway comes through this file, in two kinds.
      gateway under the registry's own lock, the AWS CLI's profile names, and the
      drive-tier IAM policy text;
    - ``ctx.artifact_library`` (level 39, ``hostData`` ``artifacts.read``), as
-     :func:`artifact_library`: the artifact library, listed and read, never written.
+     :func:`artifact_library`: the artifact library, listed and read, never written;
+   - ``ctx.host_exports`` (level 41, ``hostData`` ``export.*``), as
+     :func:`host_exports`: the redacted copies of the person's data the gateway makes
+     itself and writes into this app's own ``exports`` folder. The snapshot backup
+     archives its ``snapshot()``.
 
 2. **Names read by module** (:data:`HOST_IMPORTS`). The ``kiro_crew.apps.backend_sdk``
    row is the public backend SDK: the error classes the gateway's seams raise
    (``AWSError``, the artifact library's not-found one, the durable-jobs two), the
-   atomic write, the owner-only ``mkdir``, the lock and link helpers, the publish
+   atomic write, the owner-only ``mkdir``, the lock and link helpers, the no-reparse
+   open and the ownership check the staged archive is pinned with, the publish
    governance answer, the outbound scrub (``scrub_outbound``) and the two
    content checks a Library push must pass. Each is the gateway's own object or a
    call-time delegate to it. Every other row is a host function with no App Kit seam
    yet. The built-in imported them directly, and the app does nothing without them:
-   the profile registry's region helpers, the security event log's internal-read audit
-   (``hooks``), the snapshot the backup archives and the conversation export's log
-   redaction. They are resolved by name
+   the security event log's internal-read audit (``hooks``), the sessions archive's
+   session and conversation stores and the conversation export's log redaction. They
+   are resolved by name
    from the running gateway, one at a time, each with a stand-in for a gateway that
    lacks it. **Every stand-in refuses**: a missing function raises
    :class:`HostUnavailable`, a missing exception type is a subclass of it, a missing
@@ -87,8 +92,8 @@ from .aws_values import PAID_SERVICES
 APP_NAME = "aws-control"
 
 #: The App Kit seam level this app is written against: ``ctx.lifecycle`` (level 2),
-#: and the backend SDK's names in :data:`HOST_IMPORTS`, whose newest are the classes
-#: the AWS CLI and host-data seams raise (level 61).
+#: ``ctx.host_exports`` (level 41), and the backend SDK's names in :data:`HOST_IMPORTS`,
+#: whose newest are the classes the AWS CLI and host-data seams raise (level 61).
 REQUIRED_SDK_LEVEL = 61
 
 logger = logging.getLogger(f"kirocrew.app.{APP_NAME}")
@@ -223,6 +228,24 @@ def artifact_library() -> Any:
     seam = getattr(_ctx, "artifact_library", None)
     if seam is None:
         raise HostUnavailable("this Kiro Crew does not provide ctx.artifact_library")
+    return seam
+
+
+def host_exports() -> Any:
+    """``ctx.host_exports``: redacted copies the gateway makes for this app (App Kit level 41).
+
+    On the context of an app whose manifest declares a ``permissions.hostData``
+    ``export.*`` entry. The gateway builds each copy itself, redacts it every time, and
+    writes the finished archive into ``<ctx.data_dir>/exports/`` through a pinned,
+    exclusive, no-follow create; the app names no path. Every call re-reads the owner's
+    approval of the entry and the app's enable, and a refusal is a ``PermissionError``
+    whose ``reason`` names it, raised having written nothing. Blocking and long: call
+    it off the event loop. A context without the seam refuses, as a missing host
+    function did.
+    """
+    seam = getattr(_ctx, "host_exports", None)
+    if seam is None:
+        raise HostUnavailable("this Kiro Crew does not provide ctx.host_exports")
     return seam
 
 
@@ -509,8 +532,6 @@ def sel() -> _Audit:
 HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew": (
         "hooks",
-        "platform_compat",
-        "snapshot",
         "snapshot_redact",
     ),
     "kiro_crew._sqlite_compat": ("sqlite3",),
@@ -526,9 +547,11 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "first_linked_ancestor",
         "is_link_or_junction",
         "mkdirs_owner_only",
+        "open_file_no_reparse",
         "open_lock_file",
         "publish_denied_reason",
         "scrub_outbound",
+        "stat_owned_by_current_user",
     ),
     "kiro_crew.apps.seams": (),
     "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
@@ -536,7 +559,6 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew.history": ("SESSIONS_DIR_NAME",),
     "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
     "kiro_crew.platform.context": ("redact_log_via_context",),
-    "kiro_crew.snapshot": ("snapshot_main",),
 }
 
 #: Names that are exception types: their stand-in must be catchable.
@@ -546,8 +568,6 @@ _EXCEPTIONS = frozenset({"AWSError", "JobError", "UnknownJobKind", "ArtifactNotF
 _MODULES = frozenset(
     {
         "hooks",
-        "platform_compat",
-        "snapshot",
         "snapshot_redact",
     }
 )

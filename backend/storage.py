@@ -402,9 +402,8 @@ def put_file(
     reported, and the upload is not claimed). It stays the caller's to close.
     The backup archive and the snapshot payload hand over a descriptor their producer
     pinned with :func:`kiro_crew...backup._open_pinned_archive_fd` (O_NOFOLLOW +
-    S_ISREG + st_nlink == 1 + owner, plus a Windows deny-write open). Omitted, the body
-    is the bare NAME -- the path the label sidecar, the library push and the drive
-    spool take.
+    S_ISREG + st_nlink == 1 + owner). Omitted, the body is the bare NAME -- the path
+    the label sidecar, the library push and the drive spool take.
 
     ``s3api put-object`` rather than ``s3 cp``: the high-level ``aws s3`` commands
     do not accept ``--expected-bucket-owner`` (checked against their own help
@@ -477,12 +476,13 @@ def _assert_same_file(fd: int, local_path: str, *, sent: bool = True) -> None:
     CLI opens it on Windows), so this runs before and after every transfer of a held
     descriptor; *sent* says which. Before, a refusal means nothing was sent. After,
     it is a BACKSTOP rather than the protection: the masked, pinned staging directory
-    and, on Windows, the deny-write guard taken before the transfer are what stop the
-    bytes changing, and this says whether the NAME still reaches the same inode. It
-    cannot do more than report -- the bytes are already in the bucket by the time it
-    runs -- but reporting is worth having, because the alternative is recording a
-    successful upload of bytes this process never read, and a restore would then
-    hand those bytes back as the owner's own archive.
+    is what stops the bytes changing, and this says whether the NAME still reaches the
+    same inode. (No backup archive is staged on Windows: the snapshot export and the
+    sessions archive both refuse there.) It cannot do more than report -- the bytes
+    are already in the bucket by the time it runs -- but reporting is worth having,
+    because the alternative is recording a successful upload of bytes this process
+    never read, and a restore would then hand those bytes back as the owner's own
+    archive.
 
     Inode identity only, deliberately. An in-place content rewrite would pass this
     check, and that gap is closed by refusing the writer rather than by widening the

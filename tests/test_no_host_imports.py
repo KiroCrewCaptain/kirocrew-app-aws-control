@@ -2,9 +2,9 @@
 
 The gateway's public surface for an app is the ``AppContext`` its hooks get and the
 structural route records the registry accepts. AWS Control also calls gateway
-functions no App Kit seam provides yet (the profile registry's region helpers,
-the snapshot engine, the conversation export's log redaction, the security event
-log's internal-read audit; PORTING.md lists each). Those are resolved from the running gateway in
+functions no App Kit seam provides yet (the security event log's internal-read
+audit, the sessions archive's session and conversation stores, the conversation
+export's log redaction; PORTING.md lists each). Those are resolved from the running gateway in
 ``backend/_host.py`` alone, by name through ``importlib``, each with a refusing
 stand-in, so a missing one refuses the work instead of breaking the module load. No
 other backend module may import ``kiro_crew`` in any form or name one of its
@@ -28,8 +28,6 @@ _SHIM = "_host.py"
 PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew": (
         "hooks",
-        "platform_compat",
-        "snapshot",
         "snapshot_redact",
     ),
     "kiro_crew._sqlite_compat": ("sqlite3",),
@@ -45,9 +43,11 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "first_linked_ancestor",
         "is_link_or_junction",
         "mkdirs_owner_only",
+        "open_file_no_reparse",
         "open_lock_file",
         "publish_denied_reason",
         "scrub_outbound",
+        "stat_owned_by_current_user",
     ),
     "kiro_crew.apps.seams": (),
     "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
@@ -55,7 +55,6 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew.history": ("SESSIONS_DIR_NAME",),
     "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
     "kiro_crew.platform.context": ("redact_log_via_context",),
-    "kiro_crew.snapshot": ("snapshot_main",),
 }
 
 
