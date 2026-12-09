@@ -23,7 +23,7 @@ from typing import Any, Optional
 from unittest import mock
 
 import pytest
-from harness import gateway_snapshot
+from harness import conversation_store, gateway_snapshot, session_trees
 
 from kiro_crew import pinned_fs
 from kiro_crew import snapshot as snapshot_engine
@@ -1124,12 +1124,11 @@ class TestRunSessionsBackupSkip:
         cli.mkdir(parents=True)
         (crew / "t.jsonl").write_text("{}\n", encoding="utf-8")
         (cli / "replay.log").write_text("x\n", encoding="utf-8")
-        monkeypatch.setattr(backup, "data_home", lambda: tmp_path / "crew_home")
-        monkeypatch.setattr(backup, "kiro_sessions_dir", lambda: cli)
+        session_trees(monkeypatch, tmp_path / "crew_home", cli)
         # Isolate the kiro-cli conversation export: this suite compares
         # the archive's fingerprint across runs, so it must not depend on whatever
         # live terminal store the test host happens to have.
-        monkeypatch.setattr(backup, "_kiro_cli_conversation_db", lambda: (None, ""))
+        conversation_store(monkeypatch, None)
         self.crew = crew
         yield
 

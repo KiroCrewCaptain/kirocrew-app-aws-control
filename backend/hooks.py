@@ -205,11 +205,11 @@ async def _wake(sdk: Any) -> None:
     sessions_due = await asyncio.to_thread(backup_mod.due_for_sessions_nightly, account)
     if not snapshot_due and not sessions_due:
         # Say why when the grant is on and something else is withholding the run.
-        # Without this the operator who turned transcripts on, and then turned
-        # outbound redaction on, sees a nightly that silently never runs and no
-        # statement anywhere of which of their two settings withheld it.
+        # Without this the operator who turned transcripts on, on a host that cannot
+        # pin the sessions walk, sees a nightly that silently never runs and no
+        # statement anywhere of what withheld it.
         if await asyncio.to_thread(backup_mod.nightly_sessions_enabled, account):
-            gap = await asyncio.to_thread(backup_mod._unattended_sessions_redaction_gap)
+            gap = await asyncio.to_thread(backup_mod.scheduled_sessions_blocked_reason)
             if gap:
                 logger.info("aws-control nightly: transcripts withheld -- %s", gap)
         return

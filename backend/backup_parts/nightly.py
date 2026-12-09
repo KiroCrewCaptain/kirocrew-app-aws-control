@@ -13,7 +13,6 @@ import logging
 from collections.abc import Callable
 from typing import Any, Optional
 
-from .._host import snapshot_redact
 from . import _FACADE_MODULE
 from .egress_text import sanitize_label
 from .identity import KIND_SESSIONS, KIND_SNAPSHOT
@@ -266,10 +265,8 @@ def record_nightly_failure(
     every ambiguity here resolves toward attempting the backup -- the same posture
     :func:`_backoff_withholds` and :func:`_a_day_since_last_run` take.
 
-    SCHEDULED callers only, and that is the same line
-    :func:`_unattended_sessions_redaction_gap` already draws one screen up: an owner
-    pressing the button is present, sees the failure, and chooses whether to try
-    again, so recording their attempt here would let a person retrying by hand push
+    SCHEDULED callers only: an owner pressing the button is present, sees the
+    failure, and chooses whether to try again, so recording their attempt here would let a person retrying by hand push
     out the unattended schedule they are retrying on behalf of. What the owner path
     does reach is the CLEAR, inside :func:`_record_run_locked` -- a success counts
     from anywhere, a failure only counts where nobody was watching.
@@ -691,62 +688,7 @@ def due_for_nightly(account: str, now: Optional[dt.datetime] = None) -> bool:
     return not _backoff_withholds(account, KIND_SNAPSHOT, now)
 
 
-def _unattended_sessions_redaction_gap() -> Optional[str]:
-    """Why an operator who asked for redaction gets no UNATTENDED transcript upload.
-
-    ``None`` when nothing stands in the way. Redaction is opt-IN and off by
-    default (see ``snapshot_redact.outbound_redaction_enabled``), and the default
-    is not an oversight: the destination is owner-only and re-verified at every
-    upload, so the documented trade is that hardening protects the payload and
-    redaction is a rewrite an operator may additionally ask for.
-
-    The asymmetry this closes is narrow and only exists for an operator who DID
-    ask. :func:`run_snapshot_backup` routes its payload through
-    ``snapshot.prepare_redacted_copy`` and so honours the switch; the sessions
-    archive cannot use that seam, because it refuses an archive with more than one
-    root ("expected one bundle root to redact") and this one has two, ``crew`` and
-    ``cli``. So for that operator the snapshot leaves redacted and the transcripts
-    would leave unredacted -- while transcripts are the payload most likely to
-    hold a pasted secret in the first place.
-
-    Refusing rather than uploading, because ``_redacted_upload_copy``'s own rule
-    is that "could not redact" must never fall through to "send it unredacted",
-    and unattended is exactly where nobody is present to notice that it did.
-
-    Scheduled path only. An owner pressing the button is present and is choosing
-    this archive knowingly, and that path shipped before the nightly existed;
-    reading this at :func:`kind_unavailable_reason` instead would take a working
-    button away from them.
-    """
-    try:
-        if not snapshot_redact.outbound_redaction_enabled():
-            return None
-    except snapshot_redact.RedactionSwitchUnreadable as exc:
-        # Cannot tell which way the operator set it. Off would ignore a request to
-        # scrub and on cannot be honoured here, so the unattended path declines
-        # rather than guessing silently in either direction.
-        #
-        # The exception goes to the log and NOT into the returned string, because
-        # this string is console copy: it reaches the owner under the nightly
-        # switch, where an exception repr is noise they cannot act on. The log is
-        # where a person diagnosing it looks, and it keeps the detail in full.
-        logger.warning("the outbound redaction switch could not be read: %s", exc)
-        return (
-            "the outbound redaction setting for this account could not be read, so an "
-            "unattended transcript upload is declined until it can be"
-        )
-    return (
-        "this account has outbound redaction turned on, and the sessions archive cannot be "
-        "redacted on the way out yet. An unattended upload is declined rather than sent "
-        "unredacted; an owner-triggered archive still runs, since somebody is present to "
-        "choose it."
-    )
-
-
 BLOCK_HOST_UNSUPPORTED = "host_unsupported"
-
-
-BLOCK_REDACTION_ON = "redaction_on"
 
 
 BLOCK_OTHER_ACCOUNT = "other_account"
@@ -762,8 +704,10 @@ def scheduled_sessions_blocked_code(*, scheduled_account: bool = True) -> Option
 
     Every condition in one place, because a caller asking "can this run" wants the
     answer and not a list of causes to check. The capability comes first: it is a
-    property of the machine that no setting changes, while the redaction gap is
-    something the operator can act on.
+    property of the machine that no setting changes, while the account is something
+    the operator can act on. The operator's outbound redaction switch is not one of
+    them: the gateway redacts this archive every time (``ctx.host_exports.sessions``),
+    so the switch has nothing left to withhold.
 
     ``scheduled_account`` is the caller's answer to "is the account being asked
     about the one the nightly loop runs for". It is a question only a SURFACE can
@@ -776,8 +720,6 @@ def scheduled_sessions_blocked_code(*, scheduled_account: bool = True) -> Option
     """
     if kind_unavailable_reason(KIND_SESSIONS) is not None:
         return BLOCK_HOST_UNSUPPORTED
-    if _unattended_sessions_redaction_gap() is not None:
-        return BLOCK_REDACTION_ON
     if not scheduled_account:
         return BLOCK_OTHER_ACCOUNT
     return None
@@ -787,11 +729,9 @@ def scheduled_snapshot_blocked_code(*, scheduled_account: bool) -> Optional[str]
     """Which condition stops a nightly snapshot archive here, or ``None``.
 
     The snapshot mirror of :func:`scheduled_sessions_blocked_code`, and it carries
-    exactly one condition where that one carries three. The snapshot kind has no
+    exactly one condition where that one carries two. The snapshot kind has no
     capability gate -- :func:`kind_unavailable_reason` answers ``None`` for it on
-    every platform -- and no redaction gap, because :func:`run_snapshot_backup`
-    uploads the gateway's export, which the gateway redacts every time. What remains
-    is the account condition: the grant is
+    every platform. What remains is the account condition: the grant is
     recorded per account by :func:`set_nightly` while the loop resolves one
     account, so a snapshot grant switched on while viewing a non-default account is
     authorized and unreachable at once.
@@ -826,12 +766,9 @@ def scheduled_sessions_blocked_reason() -> Optional[str]:
     Derived from :func:`scheduled_sessions_blocked_code` rather than deciding
     again, so prose can only ever describe the condition that function selected.
     """
-    code = scheduled_sessions_blocked_code()
-    if code is None:
+    if scheduled_sessions_blocked_code() is None:
         return None
-    if code == BLOCK_HOST_UNSUPPORTED:
-        return kind_unavailable_reason(KIND_SESSIONS)
-    return _unattended_sessions_redaction_gap()
+    return kind_unavailable_reason(KIND_SESSIONS)
 
 
 def due_for_sessions_nightly(account: str, now: Optional[dt.datetime] = None) -> bool:
@@ -845,12 +782,7 @@ def due_for_sessions_nightly(account: str, now: Optional[dt.datetime] = None) ->
     can never produce. Answering "not due" makes the capability question a
     scheduling fact rather than a recurring error.
 
-    The redaction gap is read the same way and for the same reason: where the
-    operator has asked for outbound redaction this payload cannot honour, the
-    honest scheduling answer is "not due" rather than an unattended upload that
-    ignores what they asked for.
-
-    Both are read through :func:`scheduled_sessions_blocked_reason`, which is also
+    It is read through :func:`scheduled_sessions_blocked_reason`, which is also
     what the status route reports. One predicate, so a surface cannot show this
     grant as running while the loop withholds it, or the reverse.
 
@@ -858,8 +790,8 @@ def due_for_sessions_nightly(account: str, now: Optional[dt.datetime] = None) ->
     reason the snapshot does rather than for a reason of its own: the two failure
     records are per kind, so a transcript archive failing deterministically backs
     off on its own count and a snapshot that is still working keeps its window. The
-    two conditions above cannot cover it -- both describe a kind that is refused
-    before it runs, while this one describes a kind that ran and raised.
+    capability cannot cover it -- it describes a kind that is refused before it
+    runs, while this one describes a kind that ran and raised.
     """
     if not nightly_sessions_enabled(account):
         return False

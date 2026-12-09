@@ -19,7 +19,7 @@ import pytest
 from aws_control_backup_helpers import (
     ACCOUNT,
 )
-from harness import gateway_snapshot
+from harness import SESSIONS_DIR_NAME, conversation_store, gateway_snapshot, session_trees
 
 from backend import backup
 
@@ -315,15 +315,17 @@ class TestRunSessionsBackup:
                 "descriptor-pinned traversal is unavailable here, so the backup"
                 " refuses by design -- TestRefusalWithoutPinnedTraversal covers that"
             )
-        # Both halves resolve to empty/absent dirs: the archive holds nothing,
-        # and pushing an empty tarball would be a misleading "backup", so the
-        # run refuses instead.
-        monkeypatch.setattr(backup, "data_home", lambda: tmp_path / "missing_home")
-        monkeypatch.setattr(backup, "kiro_sessions_dir", lambda: tmp_path / "missing_cli")
+        # Both halves resolve to absent dirs: the archive holds nothing, and pushing
+        # an empty tarball would be a misleading "backup", so the gateway refuses to
+        # export it and the run refuses with it. The data home itself exists (the
+        # gateway cuts its staging root there); its sessions folder does not.
+        home = tmp_path / "home_without_sessions"
+        home.mkdir()
+        session_trees(monkeypatch, home, tmp_path / "missing_cli")
         # The kiro-cli conversation export is a third source; this
         # test is about the two transcript halves being empty, so isolate it to
         # None rather than reading whatever store the test host happens to have.
-        monkeypatch.setattr(backup, "_kiro_cli_conversation_db", lambda: (None, ""))
+        conversation_store(monkeypatch, None)
         with (
             mock.patch.object(backup, "_authorize_upload") as authz,
             mock.patch.object(backup.storage, "put_file") as put_file,
@@ -343,15 +345,14 @@ class TestRunSessionsBackup:
             )
         # A file in each half must land under its own prefix, and the pushed
         # key is the archive's own stamped name under sessions/.
-        crew = tmp_path / "crew_home" / backup.SESSIONS_DIR_NAME
+        crew = tmp_path / "crew_home" / SESSIONS_DIR_NAME
         crew.mkdir(parents=True)
         (crew / "t.jsonl").write_bytes(b"transcript\n")
         cli = tmp_path / "cli_sessions"
         cli.mkdir(parents=True)
         (cli / "replay.log").write_bytes(b"replay\n")
 
-        monkeypatch.setattr(backup, "data_home", lambda: tmp_path / "crew_home")
-        monkeypatch.setattr(backup, "kiro_sessions_dir", lambda: cli)
+        session_trees(monkeypatch, tmp_path / "crew_home", cli)
         # The kiro-cli half is Layer B and rides only on the operator's standing
         # permission, so this both-halves path is asserted WITH that permission
         # granted. `TestSessionsArchiveLayerBGatePermission` owns the withheld direction.
@@ -359,7 +360,7 @@ class TestRunSessionsBackup:
         # Isolate the kiro-cli conversation export so this test's exact
         # archive-name assertion reflects the two transcript halves only. The
         # export itself is covered in test_aws_control_backup_conversations.py.
-        monkeypatch.setattr(backup, "_kiro_cli_conversation_db", lambda: (None, ""))
+        conversation_store(monkeypatch, None)
 
         pushed: dict[str, str] = {}
 

@@ -19,9 +19,9 @@
 * The key registry and the artifact library are read and edited through
   ``ctx.aws_profiles`` and ``ctx.artifact_library``, under the manifest's
   ``permissions.hostData``; a refusal answers with its reason code.
-* The snapshot backup's archive is the gateway's redacted export
-  (``ctx.host_exports``, under ``hostData`` ``export.snapshot``); without the seam
-  the backup is refused.
+* Both backup archives are the gateway's redacted exports (``ctx.host_exports``,
+  under ``hostData`` ``export.snapshot``, ``export.sessions`` and
+  ``export.conversations``); without the seam the backup is refused.
 * The AWS CLI, its identity probe and its paid-service consent come from
   ``ctx.aws_cli``: a ticket serves only the scope that asked for it, and a job
   thread asks on the gateway's loop or not at all.
@@ -282,6 +282,8 @@ class TestHostDataSeams:
             "awsProfiles.edit",
             "artifacts.read",
             "export.snapshot",
+            "export.sessions",
+            "export.conversations",
         } <= harness.declared_host_data()
 
     @pytest.mark.parametrize(

@@ -70,22 +70,19 @@ class TestTheSnapshotBlockedAnswerIsACode:
         code = backup.scheduled_snapshot_blocked_code(scheduled_account=False)
         assert code is not None and " " not in code
 
-    def test_the_snapshot_kind_has_no_capability_or_redaction_block(self):
+    def test_the_snapshot_kind_has_no_capability_block(self):
         # The snapshot kind's scope is one condition. It never reports the
-        # sessions-only blocks, so a surface rendering this code never needs the
-        # host or redaction strings for the snapshot switch. Pinned against the
-        # real predicate -- with the traversal capability absent and a redaction
-        # gap present, both of which block the SESSIONS kind -- so the snapshot's
-        # independence is a tested property rather than an assumption.
+        # sessions-only block, so a surface rendering this code never needs the
+        # host string for the snapshot switch. Pinned against the real predicate --
+        # with the traversal capability absent, which blocks the SESSIONS kind -- so
+        # the snapshot's independence is a tested property rather than an assumption.
         with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", False):
-            with mock.patch.object(
-                backup, "_unattended_sessions_redaction_gap", return_value="redaction is on"
-            ):
-                assert backup.scheduled_snapshot_blocked_code(scheduled_account=True) is None
-                assert (
-                    backup.scheduled_snapshot_blocked_code(scheduled_account=False)
-                    == backup.BLOCK_OTHER_ACCOUNT
-                )
+            assert backup.scheduled_sessions_blocked_code() == backup.BLOCK_HOST_UNSUPPORTED
+            assert backup.scheduled_snapshot_blocked_code(scheduled_account=True) is None
+            assert (
+                backup.scheduled_snapshot_blocked_code(scheduled_account=False)
+                == backup.BLOCK_OTHER_ACCOUNT
+            )
 
 
 class TestTheAccountConditionDoesNotChangeDueness:

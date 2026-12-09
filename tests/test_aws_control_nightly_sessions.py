@@ -12,11 +12,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime as dt
-import logging
 from unittest import mock
 from unittest.mock import AsyncMock
 
 import pytest
+from harness import session_trees
 
 from kiro_crew import aws_consent
 from backend import hooks
@@ -228,24 +228,26 @@ class TestAGrantCountsOnlyWhenItIsARealYes:
 
 
 def _walk_by_name(monkeypatch):
-    """Stand in for the descriptor-pinned walk so the gate is tested everywhere.
+    """Stand in for the gateway's descriptor-pinned walk so the gate is tested everywhere.
 
-    The real walk needs ``os.supports_dir_fd``, absent on Windows. The gate under
-    test runs after the archive is built, so replacing the walk keeps it checked there.
+    The real walk needs ``os.supports_dir_fd``, absent on Windows, and the gateway's
+    sessions export refuses without it. The gate under test runs after the archive is
+    built, so replacing the walk (and the gateway's probe for it) keeps it checked there.
     """
+    from kiro_crew import pinned_fs
+    from kiro_crew.apps import host_exports_sdk
 
-    def by_name(tar, root, arc_prefix):
+    def by_name(tar, root, arc_prefix, counts):
         if not root.is_dir():
-            return 0
-        added = 0
+            return
         for entry in sorted(root.rglob("*")):
             if entry.is_file():
                 rel = entry.relative_to(root).as_posix()
                 tar.add(str(entry), arcname=f"{arc_prefix}/{rel}")
-                added += 1
-        return added
+                counts.files += 1
 
-    monkeypatch.setattr(backup, "_add_tree", by_name)
+    monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: True)
+    monkeypatch.setattr(host_exports_sdk, "_add_tree", by_name)
 
 
 def _authorized_env(monkeypatch):
@@ -383,11 +385,10 @@ class TestTheGrantIsRereadBeforeTheBytesLeave:
         # The gate is only worth anything if the real path reaches it. This drives
         # `run_sessions_backup` with the REAL gate and the grant withdrawn: the
         # archive is built, and nothing is uploaded.
-        crew = tmp_path / "crew_home" / backup.SESSIONS_DIR_NAME
+        crew = tmp_path / "crew_home" / "sessions"
         crew.mkdir(parents=True)
         (crew / "t.jsonl").write_bytes(b"transcript\n")
-        monkeypatch.setattr(backup, "data_home", lambda: tmp_path / "crew_home")
-        monkeypatch.setattr(backup, "kiro_sessions_dir", lambda: tmp_path / "absent_cli")
+        session_trees(monkeypatch, tmp_path / "crew_home", tmp_path / "absent_cli")
         _authorized_env(monkeypatch)
         _walk_by_name(monkeypatch)
 
@@ -403,72 +404,65 @@ class TestTheGrantIsRereadBeforeTheBytesLeave:
         put_file.assert_not_called()
 
 
-class TestAnOptedInRedactionStopsTheUnattendedUpload:
-    """An operator who asked for outbound redaction gets no unattended transcript
-    upload, because this payload cannot honour the request.
+def _redaction_switch(monkeypatch, *, enabled=None, raises=False):
+    """The operator's outbound redaction switch reads *enabled*, or cannot be read."""
+    from kiro_crew import snapshot_redact
 
-    ``snapshot.prepare_redacted_copy`` takes one root and this archive has ``crew``
-    and ``cli``, so the transcripts would leave unredacted beside a redacted snapshot.
+    def answer():
+        if raises:
+            raise snapshot_redact.RedactionSwitchUnreadable("switch.json holds a JSON list")
+        return enabled
+
+    monkeypatch.setattr(snapshot_redact, "outbound_redaction_enabled", answer)
+
+
+class TestTheRedactionSwitchNoLongerStopsTheUnattendedUpload:
+    """The gateway redacts the transcript archive every time, so the switch withholds nothing.
+
+    The nightly used to decline while the operator's outbound redaction switch was on,
+    because the archive it built could not be redacted. The gateway now builds it and
+    redacts every file and every conversation cell before this app sees a byte
+    (``ctx.host_exports.sessions``), so on, off or unreadable, the switch leaves a
+    granted nightly due.
     """
-
-    def _switch(self, monkeypatch, *, enabled=None, raises=False):
-        from kiro_crew import snapshot_redact
-
-        def answer():
-            if raises:
-                raise snapshot_redact.RedactionSwitchUnreadable("switch.json holds a JSON list")
-            return enabled
-
-        monkeypatch.setattr(snapshot_redact, "outbound_redaction_enabled", answer)
 
     def test_redaction_off_leaves_the_nightly_due(self, monkeypatch):
         # The default, and the case that must not regress: nothing is being asked
         # for, so nothing is withheld.
-        self._switch(monkeypatch, enabled=False)
+        _redaction_switch(monkeypatch, enabled=False)
         backup.set_nightly_sessions(ACCOUNT, True)
         with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", True):
-            assert backup._unattended_sessions_redaction_gap() is None
+            assert backup.scheduled_sessions_blocked_reason() is None
             assert backup.due_for_sessions_nightly(ACCOUNT) is True
 
-    def test_redaction_on_withholds_the_nightly(self, monkeypatch):
-        # The finding itself: rather than upload transcripts unredacted while the
-        # snapshot beside them is redacted, the nightly declines.
-        self._switch(monkeypatch, enabled=True)
+    def test_redaction_on_no_longer_withholds_the_nightly(self, monkeypatch):
+        # What the operator asked for, redacted transcripts, is what the gateway's
+        # export gives, so declining would only take the backup away.
+        _redaction_switch(monkeypatch, enabled=True)
         backup.set_nightly_sessions(ACCOUNT, True)
         with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", True):
-            assert backup._unattended_sessions_redaction_gap() is not None
-            assert backup.due_for_sessions_nightly(ACCOUNT) is False
+            assert backup.scheduled_sessions_blocked_reason() is None
+            assert backup.due_for_sessions_nightly(ACCOUNT) is True
 
-    def test_an_unreadable_switch_withholds_the_nightly(self, monkeypatch, caplog):
-        # Neither silent answer is honest, and unattended is where nobody is
-        # present to notice a guess, so it declines.
-        #
-        # Two halves, because this string is console copy now: the owner reads it
-        # under the nightly switch, so it carries no exception repr, and the
-        # detail a person diagnosing this needs goes to the log instead.
-        self._switch(monkeypatch, raises=True)
+    def test_an_unreadable_switch_no_longer_withholds_the_nightly(self, monkeypatch):
+        # Nothing on the nightly path reads the switch any more, so a switch that
+        # cannot be read has nothing to answer: the reader here raises if asked.
+        _redaction_switch(monkeypatch, raises=True)
         backup.set_nightly_sessions(ACCOUNT, True)
         with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", True):
-            with caplog.at_level(logging.WARNING):
-                gap = backup._unattended_sessions_redaction_gap()
-            assert gap is not None
-            assert "switch.json" not in gap
-            assert "Traceback" not in gap and "Error" not in gap
-            assert "switch.json" in caplog.text
-            assert backup.due_for_sessions_nightly(ACCOUNT) is False
+            assert backup.scheduled_sessions_blocked_reason() is None
+            assert backup.due_for_sessions_nightly(ACCOUNT) is True
 
-    def test_the_snapshot_nightly_is_untouched_by_the_gap(self, monkeypatch):
-        # The snapshot honours the switch through its own redaction seam, so this
-        # refusal must not reach it. Withholding both would take away a backup
-        # that IS redacted, which is the opposite of what the operator asked for.
-        self._switch(monkeypatch, enabled=True)
+    def test_the_snapshot_nightly_is_untouched_by_the_switch(self, monkeypatch):
+        # The snapshot is the gateway's redacted export too, so the switch does not
+        # reach it either.
+        _redaction_switch(monkeypatch, enabled=True)
         backup.set_nightly(ACCOUNT, True)
         assert backup.due_for_nightly(ACCOUNT) is True
 
-    def test_the_owner_triggered_archive_is_untouched_by_the_gap(self, monkeypatch):
-        # Read on the SCHEDULED path only: an owner pressing the button is present
-        # and choosing this archive knowingly.
-        self._switch(monkeypatch, enabled=True)
+    def test_the_owner_triggered_archive_is_untouched_by_the_switch(self, monkeypatch):
+        # An owner pressing the button is offered the archive whatever the switch says.
+        _redaction_switch(monkeypatch, enabled=True)
         with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", True):
             assert backup.kind_unavailable_reason(backup.KIND_SESSIONS) is None
 
@@ -492,28 +486,22 @@ class TestAWithheldTranscriptNightlySaysWhy:
             mock.patch.object(hooks.backup_mod, "due_for_sessions_nightly", return_value=False),
         )
 
-    def test_the_redaction_gap_is_logged_when_it_withholds_the_run(self, caplog):
+    def test_the_blocked_reason_is_logged_when_it_withholds_the_run(self, caplog):
         # `due_for_sessions_nightly` answering False is the correct scheduling
         # decision, but on its own it leaves an operator who turned transcripts ON
-        # watching a nightly that never runs with no statement of which of their
-        # settings withheld it.
+        # watching a nightly that never runs with no statement of what withheld it.
+        # The one condition left is the host's: it cannot pin the sessions walk.
         with contextlib.ExitStack() as stack:
             for patcher in self._guards():
                 stack.enter_context(patcher)
             stack.enter_context(
                 mock.patch.object(hooks.backup_mod, "nightly_sessions_enabled", return_value=True)
             )
-            stack.enter_context(
-                mock.patch.object(
-                    hooks.backup_mod,
-                    "_unattended_sessions_redaction_gap",
-                    return_value="redaction is on and this payload cannot be redacted yet",
-                )
-            )
+            stack.enter_context(mock.patch.object(hooks.backup_mod, "_CAN_PIN_TRAVERSAL", False))
             with caplog.at_level("INFO", logger=hooks.logger.name):
                 _run(hooks._run_once(_fake_sdk()))
         assert "transcripts withheld" in caplog.text
-        assert "cannot be redacted" in caplog.text
+        assert "openat" in caplog.text
 
     def test_nothing_is_logged_when_the_grant_is_off(self, caplog):
         # An install that never asked for transcripts is not withholding anything,
@@ -546,27 +534,7 @@ class TestAGrantedButIdleNightlyIsReported:
         # Without this the helper could be a constant refusal and every test above
         # would still pass, which would withhold the nightly everywhere.
         with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", True):
-            with mock.patch.object(backup, "_unattended_sessions_redaction_gap", return_value=None):
-                assert backup.scheduled_sessions_blocked_reason() is None
-
-    def test_the_redaction_gap_is_reported_when_the_host_is_capable(self, monkeypatch):
-        # Both causes reach the same reader, so a surface needs only one field.
-        with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", True):
-            with mock.patch.object(
-                backup, "_unattended_sessions_redaction_gap", return_value="redaction is on"
-            ):
-                assert backup.scheduled_sessions_blocked_reason() == "redaction is on"
-
-    def test_the_capability_reason_wins_over_the_redaction_gap(self):
-        # Ordered deliberately: the capability is a property of the machine that no
-        # setting changes, while the redaction gap is something the owner can act
-        # on. Reporting the actionable one first would tell them to change a
-        # setting that cannot help.
-        with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", False):
-            with mock.patch.object(
-                backup, "_unattended_sessions_redaction_gap", return_value="redaction is on"
-            ):
-                assert backup.scheduled_sessions_blocked_reason() != "redaction is on"
+            assert backup.scheduled_sessions_blocked_reason() is None
 
     def test_the_scheduler_and_the_reported_reason_agree(self):
         # The property that matters, asserted directly rather than inferred from
@@ -578,76 +546,69 @@ class TestAGrantedButIdleNightlyIsReported:
             assert backup.due_for_sessions_nightly(ACCOUNT) is False
 
 
-class TestRedactionIsRereadBeforeTheBytesLeave:
-    """Turning redaction on during the build stops the upload.
+class TestTheBlockedConditionIsRereadBeforeTheBytesLeave:
+    """The gate re-reads what withholds a scheduled transcript upload, and only that.
 
-    The sessions payload has no redaction seam, and an operator who turns redaction
-    on mid-build asked for scrubbing the built archive lacks.
+    The one condition is the host's (it cannot pin the sessions walk). The operator's
+    outbound redaction switch is not one: the gateway redacted the archive already, so
+    the switch turned on mid-build leaves nothing unredacted to stop.
     """
 
-    def test_redaction_turned_on_during_the_build_refuses_the_upload(self, monkeypatch):
-        # The finding: due-check saw redaction off, the build ran, the operator
-        # turned it on, and the bytes must not leave.
+    def test_redaction_turned_on_during_the_build_no_longer_refuses_the_upload(self, monkeypatch):
+        # Before, the due-check saw redaction off, the build ran, the operator turned
+        # it on, and the bytes were refused because they had not been redacted. They
+        # have been now, by the gateway, so the upload goes ahead.
         _authorized_env(monkeypatch)
         backup.set_nightly_sessions(ACCOUNT, True)
-        with mock.patch.object(
-            backup, "_unattended_sessions_redaction_gap", return_value="redaction is on"
-        ):
-            with pytest.raises(RuntimeError, match="no longer allowed here"):
-                backup._authorize_upload(
-                    ACCOUNT,
-                    "p",
-                    "us-west-2",
-                    caller=backup.CALLER_SCHEDULED,
-                    payload_kind=backup.KIND_SESSIONS,
-                )
+        _redaction_switch(monkeypatch, enabled=True)
+        backup._authorize_upload(
+            ACCOUNT,
+            "p",
+            "us-west-2",
+            caller=backup.CALLER_SCHEDULED,
+            payload_kind=backup.KIND_SESSIONS,
+        )  # no raise
 
     def test_redaction_left_off_still_allows_the_upload(self, monkeypatch):
-        # The allow direction, without which the refusal above is satisfied by a
+        # The allow direction, without which the refusal below is satisfied by a
         # gate that blocks every nightly transcript upload.
         _authorized_env(monkeypatch)
         backup.set_nightly_sessions(ACCOUNT, True)
-        with mock.patch.object(backup, "_unattended_sessions_redaction_gap", return_value=None):
-            backup._authorize_upload(
-                ACCOUNT,
-                "p",
-                "us-west-2",
-                caller=backup.CALLER_SCHEDULED,
-                payload_kind=backup.KIND_SESSIONS,
-            )  # no raise
+        _redaction_switch(monkeypatch, enabled=False)
+        backup._authorize_upload(
+            ACCOUNT,
+            "p",
+            "us-west-2",
+            caller=backup.CALLER_SCHEDULED,
+            payload_kind=backup.KIND_SESSIONS,
+        )  # no raise
 
     def test_an_owner_triggered_transcript_upload_is_not_refused(self, monkeypatch):
         # Scheduled path only, same as the due-check. Somebody who pressed the
-        # button is present and chose this archive knowing what it holds, and
-        # taking their working button away is not what this finding asks for.
+        # button is present and chose this archive knowing what it holds.
         _authorized_env(monkeypatch)
-        with mock.patch.object(
-            backup, "_unattended_sessions_redaction_gap", return_value="redaction is on"
-        ):
-            backup._authorize_upload(
-                ACCOUNT,
-                "p",
-                "us-west-2",
-                caller=backup.CALLER_OWNER,
-                payload_kind=backup.KIND_SESSIONS,
-            )  # no raise
+        _redaction_switch(monkeypatch, enabled=True)
+        backup._authorize_upload(
+            ACCOUNT,
+            "p",
+            "us-west-2",
+            caller=backup.CALLER_OWNER,
+            payload_kind=backup.KIND_SESSIONS,
+        )  # no raise
 
-    def test_the_snapshot_payload_is_not_refused_by_the_transcript_gap(self, monkeypatch):
-        # Scoped to the transcript kind. The snapshot has its own redaction seam
-        # and honours the switch through it, so refusing it here would withhold a
-        # payload that can be, and is, scrubbed.
+    def test_the_snapshot_payload_is_not_refused_by_the_transcript_condition(self, monkeypatch):
+        # Scoped to the transcript kind: a host that cannot pin the sessions walk can
+        # still send the snapshot, so its gate must not refuse it.
         _authorized_env(monkeypatch)
         backup.set_nightly(ACCOUNT, True)
-        with mock.patch.object(
-            backup, "_unattended_sessions_redaction_gap", return_value="redaction is on"
-        ):
-            backup._authorize_upload(
-                ACCOUNT,
-                "p",
-                "us-west-2",
-                caller=backup.CALLER_SCHEDULED,
-                payload_kind=backup.KIND_SNAPSHOT,
-            )  # no raise
+        monkeypatch.setattr(backup, "_CAN_PIN_TRAVERSAL", False)
+        backup._authorize_upload(
+            ACCOUNT,
+            "p",
+            "us-west-2",
+            caller=backup.CALLER_SCHEDULED,
+            payload_kind=backup.KIND_SNAPSHOT,
+        )  # no raise
 
     def test_an_unavailable_host_also_refuses_at_the_gate(self, monkeypatch):
         # The gate reads the same predicate as the due-check, so every cause that
@@ -679,34 +640,23 @@ class TestTheBlockedAnswerIsACodeAndProse:
         with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", False):
             assert backup.scheduled_sessions_blocked_code() == backup.BLOCK_HOST_UNSUPPORTED
 
-    def test_the_redaction_gap_answers_with_its_code(self):
-        with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", True):
-            with mock.patch.object(backup, "_unattended_sessions_redaction_gap", return_value="on"):
-                assert backup.scheduled_sessions_blocked_code() == backup.BLOCK_REDACTION_ON
-
     def test_nothing_in_the_way_answers_with_none(self):
         with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", True):
-            with mock.patch.object(backup, "_unattended_sessions_redaction_gap", return_value=None):
-                assert backup.scheduled_sessions_blocked_code() is None
-                assert backup.scheduled_sessions_blocked_reason() is None
+            assert backup.scheduled_sessions_blocked_code() is None
+            assert backup.scheduled_sessions_blocked_reason() is None
 
     def test_the_code_and_the_prose_never_disagree(self):
-        # The property, asserted over both conditions rather than trusting that two
-        # functions happen to read the same things in the same order.
-        for pinned, gap, want in [
-            (False, None, backup.BLOCK_HOST_UNSUPPORTED),
-            (False, "on", backup.BLOCK_HOST_UNSUPPORTED),
-            (True, "on", backup.BLOCK_REDACTION_ON),
-            (True, None, None),
+        # The property, asserted over both states of the condition rather than
+        # trusting that two functions happen to read the same things in the same order.
+        for pinned, want in [
+            (False, backup.BLOCK_HOST_UNSUPPORTED),
+            (True, None),
         ]:
             with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", pinned):
-                with mock.patch.object(
-                    backup, "_unattended_sessions_redaction_gap", return_value=gap
-                ):
-                    code = backup.scheduled_sessions_blocked_code()
-                    reason = backup.scheduled_sessions_blocked_reason()
-                    assert code == want
-                    assert (code is None) == (reason is None)
+                code = backup.scheduled_sessions_blocked_code()
+                reason = backup.scheduled_sessions_blocked_reason()
+                assert code == want
+                assert (code is None) == (reason is None)
 
     def test_the_code_carries_no_prose(self):
         # It reaches a console that looks it up in a catalog, so a sentence here
@@ -720,8 +670,7 @@ class TestTheBlockedAnswerIsACodeAndProse:
         # one of them, so "granted here" and "will run here" are different answers
         # and the second is the one an operator cannot otherwise see.
         with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", True):
-            with mock.patch.object(backup, "_unattended_sessions_redaction_gap", return_value=None):
-                code = backup.scheduled_sessions_blocked_code(scheduled_account=False)
+            code = backup.scheduled_sessions_blocked_code(scheduled_account=False)
         assert code == backup.BLOCK_OTHER_ACCOUNT
 
     def test_a_condition_of_the_host_outranks_the_account(self):
@@ -738,17 +687,16 @@ class TestTheBlockedAnswerIsACodeAndProse:
         # so the account condition is unreachable there. If that stops holding this
         # reddens instead of the prose silently going empty beside a live code.
         with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", True):
-            with mock.patch.object(backup, "_unattended_sessions_redaction_gap", return_value=None):
-                assert backup.scheduled_sessions_blocked_code() is None
-                assert backup.scheduled_sessions_blocked_reason() is None
-            with mock.patch.object(backup, "_unattended_sessions_redaction_gap", return_value="on"):
-                assert backup.scheduled_sessions_blocked_code() == backup.BLOCK_REDACTION_ON
+            assert backup.scheduled_sessions_blocked_code() is None
+            assert backup.scheduled_sessions_blocked_reason() is None
+        with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", False):
+            assert backup.scheduled_sessions_blocked_code() == backup.BLOCK_HOST_UNSUPPORTED
+            assert backup.scheduled_sessions_blocked_reason() is not None
 
     def test_the_account_condition_does_not_change_whether_a_run_is_due(self):
         # due_for_sessions_nightly runs for the account the loop resolved, so the
         # new condition must not reach it: a default-account nightly stays due.
         with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", True):
-            with mock.patch.object(backup, "_unattended_sessions_redaction_gap", return_value=None):
-                with mock.patch.object(backup, "nightly_sessions_enabled", return_value=True):
-                    with mock.patch.object(backup, "_a_day_since_last_run", return_value=True):
-                        assert backup.due_for_sessions_nightly("111122223333") is True
+            with mock.patch.object(backup, "nightly_sessions_enabled", return_value=True):
+                with mock.patch.object(backup, "_a_day_since_last_run", return_value=True):
+                    assert backup.due_for_sessions_nightly("111122223333") is True

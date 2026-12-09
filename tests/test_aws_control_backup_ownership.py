@@ -1,8 +1,9 @@
 """AWS Control backup ownership: archive descent, install identity, restore gate.
 
-Covers ``_add_tree`` skipping hard links, refusal without pinned traversal, archive
-origin via ``classify_key``, and ``restore_download`` refusing an archive this install
-cannot prove it uploaded (record and fingerprint) unless ``foreign_ok`` is passed.
+Covers the gateway's sessions walk (``ctx.host_exports.sessions``) leaving hard links
+out of what a backup sends, refusal without pinned traversal, archive origin via
+``classify_key``, and ``restore_download`` refusing an archive this install cannot prove
+it uploaded (record and fingerprint) unless ``foreign_ok`` is passed.
 """
 
 from __future__ import annotations
@@ -10,7 +11,6 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
-import tarfile
 from pathlib import Path
 from unittest import mock
 
@@ -19,7 +19,9 @@ from aws_control_backup_helpers import (
     ACCOUNT,
     ARCHIVE_BYTES,
     ARCHIVE_FINGERPRINT,
+    back_up_sessions_folder,
 )
+from harness import exports_left
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 from backend import backup
@@ -28,21 +30,20 @@ from backend import backup
 
 
 class TestHardLinkedFilesAreNotArchived:
-    def test_a_hard_link_to_an_outside_secret_is_skipped(self, tmp_path):
+    def test_a_hard_link_to_an_outside_secret_is_skipped(self, tmp_path, monkeypatch):
         """A hard link passes every OTHER check in the descent by construction.
 
         It is a regular file, it is not a symlink so O_NOFOLLOW admits it, it has
         no reparse point, and it opens relative to the pinned descriptor exactly
         like a real session file -- while naming another file's inode. The link
-        COUNT is the only thing that separates them.
+        COUNT is the only thing that separates them, and the gateway's walk reads it.
         """
-        import io
         import os
 
         if not backup._CAN_PIN_TRAVERSAL:
             pytest.skip(
-                "descriptor-pinned traversal is unavailable here, so _add_tree refuses"
-                " by design -- TestRefusalWithoutPinnedTraversal covers that"
+                "descriptor-pinned traversal is unavailable here, so the sessions backup"
+                " refuses by design -- TestRefusalWithoutPinnedTraversal covers that"
             )
 
         outside = tmp_path / "outside"
@@ -58,37 +59,29 @@ class TestHardLinkedFilesAreNotArchived:
         except (OSError, NotImplementedError, AttributeError):
             pytest.skip("platform cannot create hard links")
 
-        archive = tmp_path / "out.tar.gz"
-        with tarfile.open(archive, "w:gz") as tar:
-            count = backup._add_tree(tar, root, "crew")
+        _, pushed = back_up_sessions_folder(monkeypatch, tmp_path)
 
-        with tarfile.open(archive) as tar:
-            names = sorted(tar.getnames())
-            blobs = b"".join((tar.extractfile(n) or io.BytesIO()).read() for n in names)
         # Only the genuine single-linked file is archived.
-        assert count == 1
-        assert names == ["crew/real.json"]
-        # And the secret's bytes are nowhere in the archive.
-        assert b"TOPSECRET" not in blobs
+        assert len(pushed) == 1
+        assert sorted(pushed) == ["crew/real.json"]
+        # And the secret's bytes are nowhere in what was sent.
+        assert b"TOPSECRET" not in b"".join(pushed.values())
 
-    def test_an_ordinary_single_linked_file_is_still_archived(self, tmp_path):
+    def test_an_ordinary_single_linked_file_is_still_archived(self, tmp_path, monkeypatch):
         # The link-count test must not reject normal files.
         if not backup._CAN_PIN_TRAVERSAL:
             pytest.skip(
-                "descriptor-pinned traversal is unavailable here, so _add_tree refuses"
-                " by design -- TestRefusalWithoutPinnedTraversal covers that"
+                "descriptor-pinned traversal is unavailable here, so the sessions backup"
+                " refuses by design -- TestRefusalWithoutPinnedTraversal covers that"
             )
         root = tmp_path / "sessions"
         (root / "nested").mkdir(parents=True)
         (root / "a.json").write_bytes(b"{}")
         (root / "nested" / "b.json").write_bytes(b"[]")
 
-        archive = tmp_path / "out.tar.gz"
-        with tarfile.open(archive, "w:gz") as tar:
-            count = backup._add_tree(tar, root, "crew")
-        with tarfile.open(archive) as tar:
-            assert sorted(tar.getnames()) == ["crew/a.json", "crew/nested/b.json"]
-        assert count == 2
+        _, pushed = back_up_sessions_folder(monkeypatch, tmp_path)
+        assert sorted(pushed) == ["crew/a.json", "crew/nested/b.json"]
+        assert len(pushed) == 2
 
 
 # Refusal when the traversal cannot be pinned to descriptors
@@ -98,25 +91,31 @@ class TestRefusalWithoutPinnedTraversal:
     """There is no name-based fallback, and that is the security property.
 
     Without ``openat`` a directory swapped for a junction to ``~/.aws`` could be
-    archived and uploaded. The capability flag is forced off on every platform.
+    archived and uploaded. The capability is forced off on every platform: the
+    gateway's own probe for the walk, and this app's pre-flight of the same question.
     """
 
-    def test_add_tree_refuses_rather_than_walking_by_name(self, tmp_path):
+    def test_the_gateways_walk_refuses_rather_than_walking_by_name(self, tmp_path, monkeypatch):
+        # The app's pre-flight is forced to pass, so the refusal can only be the
+        # gateway's: its sessions export refuses on a platform without the pinned
+        # walk, and the run fails naming that, with nothing sent.
+        from kiro_crew import pinned_fs
+
         root = tmp_path / "sessions"
         (root / "nested").mkdir(parents=True)
         (root / "a.json").write_bytes(b"{}")
+        monkeypatch.setattr(backup, "_CAN_PIN_TRAVERSAL", True)
+        monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
 
-        archive = tmp_path / "out.tar.gz"
-        with mock.patch.object(backup, "_CAN_PIN_TRAVERSAL", False):
-            with tarfile.open(archive, "w:gz") as tar:
-                with pytest.raises(RuntimeError) as exc:
-                    backup._add_tree(tar, root, "crew")
-        assert "openat" in str(exc.value)
+        pushed: dict[str, bytes] = {}
+        with pytest.raises(RuntimeError) as exc:
+            back_up_sessions_folder(monkeypatch, tmp_path, pushed)
+        assert "sessions export (unsupported_platform)" in str(exc.value)
 
-        # Nothing was archived: refusing must not produce a partial tar that
-        # looks like a successful backup.
-        with tarfile.open(archive) as tar:
-            assert tar.getnames() == []
+        # Nothing was archived: refusing must not produce a partial export that
+        # looks like a successful backup, and nothing was sent.
+        assert exports_left() == []
+        assert pushed == {}
 
     def test_the_run_refuses_before_it_touches_the_filesystem(self):
         # The refusal is stated at the entry point, so a failed run record says

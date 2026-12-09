@@ -24,7 +24,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
-from harness import gateway_snapshot
+from harness import SESSIONS_DIR_NAME, gateway_snapshot, session_trees
 
 from kiro_crew import platform_compat
 from backend import backup, storage
@@ -132,14 +132,13 @@ def _sessions_host(tmp_path, monkeypatch):
     Built on every platform. Where the traversal cannot be pinned the run refuses,
     and ``_run_with_swap`` asserts that refusal rather than the host being skipped.
     """
-    crew = tmp_path / "crew_home" / backup.SESSIONS_DIR_NAME
+    crew = tmp_path / "crew_home" / SESSIONS_DIR_NAME
     crew.mkdir(parents=True)
     (crew / "t.jsonl").write_bytes(b"transcript\n")
     cli = tmp_path / "cli_sessions"
     cli.mkdir(parents=True)
     (cli / "replay.jsonl").write_bytes(b"{}\n")
-    monkeypatch.setattr(backup, "data_home", lambda: tmp_path / "crew_home")
-    monkeypatch.setattr(backup, "kiro_sessions_dir", lambda: cli)
+    session_trees(monkeypatch, tmp_path / "crew_home", cli)
     monkeypatch.setattr(backup, "sessions_layer_b_enabled", lambda account: True)
     monkeypatch.setattr(backup, "_state_path", lambda: tmp_path / "backup.json")
     # No prior archive, so the unchanged-check cannot short-circuit the upload.

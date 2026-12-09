@@ -669,7 +669,7 @@ _READER_CASES: list[tuple[str, str, str | None, list[str]]] = [
 def _case(template: str) -> str:
     return (
         template.replace("@EXP@", "_locked_state_update")
-        .replace("@BOUND@", "_add_tree")
+        .replace("@BOUND@", "_publish_label")
         .replace("@FACADE@", backup.__name__)
     )
 
@@ -677,7 +677,7 @@ def _case(template: str) -> str:
 class TestPatchSpellings:
     def test_the_case_names_are_what_they_claim(self) -> None:
         assert "_locked_state_update" in backup._EXPORTS
-        assert "_add_tree" in vars(backup) and "_add_tree" not in backup._EXPORTS
+        assert "_publish_label" in vars(backup) and "_publish_label" not in backup._EXPORTS
         assert "_redact_for_upload" not in backup._EXPORTS and not hasattr(
             backup, "_redact_for_upload"
         )

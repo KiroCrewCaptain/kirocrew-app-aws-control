@@ -69,13 +69,11 @@ FROZEN_NAMES: tuple[str, ...] = (
     "Any",
     "BLOCK_HOST_UNSUPPORTED",
     "BLOCK_OTHER_ACCOUNT",
-    "BLOCK_REDACTION_ON",
     "CALLER_OWNER",
     "CALLER_SCHEDULED",
     "Callable",
     "FAILURE_ERROR_MAX_CHARS",
     "INSTALL_KEY",
-    "IO",
     "JOB_KINDS",
     "JOB_PARAM_CALLER",
     "JOB_PARAM_PROFILE",
@@ -111,7 +109,6 @@ FROZEN_NAMES: tuple[str, ...] = (
     "SEL_OP_RETENTION",
     "SEL_OP_UPLOAD",
     "SESSIONS_CONVERSATIONS_RETAINED_KEY",
-    "SESSIONS_DIR_NAME",
     "SESSIONS_LAYER_B_KEY",
     "SESSIONS_LAYER_B_SCOPE_KEY",
     "SESSIONS_LAYER_B_SCOPE_WITH_CONVERSATIONS",
@@ -121,33 +118,20 @@ FROZEN_NAMES: tuple[str, ...] = (
     "UnprovenArchive",
     "_AUTHORIZE_TIMEOUT_SECS",
     "_CAN_PIN_TRAVERSAL",
-    "_CONVERSATIONS_ARC_PREFIX",
-    "_CONVERSATIONS_DB_ARCNAME",
-    "_CONVERSATIONS_MANIFEST_ARCNAME",
-    "_CONVERSATION_BATCH_ROWS",
-    "_CONVERSATION_MAX_CELL_BYTES",
-    "_CONVERSATION_READ_ID",
-    "_CONVERSATION_TABLES",
-    "_ConversationExport",
-    "_ConversationTooLarge",
     "_INSTALL_ID_RE",
     "_KIND_BY_SUBPATH",
-    "_MAX_TREE_DEPTH",
     "_NIGHTLY_CONSENT_READERS",
     "_NO_PINNING_REASON",
     "_O_DIRECTORY",
     "_O_NOFOLLOW",
-    "_O_NONBLOCK",
     "_PUSH_TIMEOUT_SECS",
     "_RETENTION_GATE",
     "_RUN_CONVERSATIONS_RETAINED",
-    "_RedactionFailed",
     "_RetentionAuthorizationWithdrawn",
     "_RetentionCountWithdrawn",
     "_SNAPSHOT_MANIFEST_NAME",
     "_STATE_LOCK_TIMEOUT_SECS",
     "_STOP",
-    "_ScratchExportUnsafe",
     "_StateUnreadable",
     "_TEARDOWN_REFUSAL",
     "_UNCONDITIONAL_RUN_WRITE",
@@ -156,10 +140,6 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_account_state",
     "_account_view",
     "_account_view_checked",
-    "_add_bytes",
-    "_add_open_file",
-    "_add_pinned",
-    "_add_tree",
     "_archive_entries",
     "_archive_row",
     "_archive_sort_key",
@@ -175,12 +155,9 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_checked",
     "_clamp_retention_keep",
     "_clear_nightly_failure",
-    "_conversation_scratch_parent",
-    "_copy_table",
     "_current_version_is_ours",
     "_default_label",
     "_delete_under_the_retention_gate",
-    "_export_cli_conversations",
     "_fallback_identity",
     "_fallback_lock",
     "_filed_by_the_gate",
@@ -190,14 +167,12 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_is_provable_version_id",
     "_key_basename",
     "_key_segments",
-    "_kiro_cli_conversation_db",
     "_locked_state_update",
     "_manifest_digest",
     "_merge_pending",
     "_merge_unpersisted",
     "_merge_uploads",
     "_newest_first",
-    "_open_pinned_scratch",
     "_prune_recorded_versions",
     "_prune_remote_archives",
     "_publish_label",
@@ -212,8 +187,6 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_recover_recorded_version",
     "_redact_egress",
     "_redact_log_text",
-    "_redacted_row",
-    "_refuse_an_oversized_cell",
     "_refuse_upload",
     "_release_persisted_versions",
     "_remember_unpersisted",
@@ -228,11 +201,8 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_state_key",
     "_state_lock",
     "_state_path",
-    "_store_relocated_outside_the_fence",
-    "_store_write_time",
     "_stored_identity",
     "_tree_fingerprint",
-    "_unattended_sessions_redaction_gap",
     "_unchanged_baseline",
     "_unpersisted_lock",
     "_unpersisted_runs",
@@ -249,21 +219,17 @@ FROZEN_NAMES: tuple[str, ...] = (
     "clear_stop",
     "clear_nightly_no_key_skip",
     "contextlib",
-    "data_home",
     "dt",
     "due_for_nightly",
     "due_for_sessions_nightly",
     "errno",
     "file_lock",
-    "first_linked_ancestor",
     "hashlib",
-    "hooks",
     "install_identity",
     "io",
     "is_link_or_junction",
     "json",
     "kind_unavailable_reason",
-    "kiro_sessions_dir",
     "last_runs",
     "layer_b_grant_covers_conversations",
     "list_remote_backups",
@@ -286,7 +252,6 @@ FROZEN_NAMES: tuple[str, ...] = (
     "read_state",
     "record_nightly_failure",
     "record_nightly_no_key_skip",
-    "redact_log_via_context",
     "remembered_archives",
     "restore_download",
     "retention_keep",
@@ -309,20 +274,15 @@ FROZEN_NAMES: tuple[str, ...] = (
     "set_retention_keep",
     "set_sessions_layer_b",
     "signal_stop",
-    "snapshot_redact",
-    "sqlite3",
     "stat",
     "stat_owned_by_current_user",
-    "state_db_candidates",
     "storage",
-    "sys",
     "tarfile",
     "tempfile",
     "threading",
     "uploaded_keys",
     "uploaded_objects",
     "uploaded_versions",
-    "urllib",
     "uuid",
     "write_state",
 )
@@ -567,14 +527,15 @@ class TestOneNamespaceForWrites:
             assert "sorted" not in vars(module)
 
     def test_patching_the_facades_sys_does_not_redirect_its_own_resolution(self) -> None:
-        # ``backup.sys`` is part of the surface (the conversation store lookup reads
-        # ``sys.platform``), and patching it must not change where the facade finds its
-        # owners: the machinery reads ``sys`` through a private alias.
+        # A ``sys`` written through the facade (the way a test fakes ``sys.platform``)
+        # must not change where the facade finds its owners: the machinery reads
+        # ``sys`` through a private alias. No part binds ``sys`` itself any more, so the
+        # write lands on the facade alone.
         def fake_checked(*args, **kwargs):
             return "[]"
 
         with pytest.MonkeyPatch.context() as patched:
-            patched.setattr(backup, "sys", mock.MagicMock(platform="win32"))
+            patched.setattr(backup, "sys", mock.MagicMock(platform="win32"), raising=False)
             assert backup._state_path is state._state_path
             patched.setattr(backup, "_checked", fake_checked)
             assert catalog._checked is fake_checked
@@ -682,7 +643,7 @@ class TestLayering:
             "from . import retention\n"
             "from .state import _state_path\n"
             "def f():\n"
-            "    from ..backup import _add_tree\n"
+            "    from ..backup import _publish_label\n"
             "    from .. import backup\n"
             f"import {_PARTS_PACKAGE}.ledger\n"
         )
@@ -706,17 +667,11 @@ class TestLayering:
         [
             # Declared link-screen sites, keyed by path in ``test/link_screen_sites.py``;
             # each home is the module that baseline names for the site.
-            ("_add_tree", f"{_PARTS_PACKAGE}.archive_inputs"),
-            ("_conversation_scratch_parent", f"{_PARTS_PACKAGE}.conversations"),
-            ("_kiro_cli_conversation_db", f"{_PARTS_PACKAGE}.conversations"),
             ("restore_download", f"{_PARTS_PACKAGE}.restore"),
-            # The redaction-sink row names the facade as the backup push boundary, and
-            # ``security_posture.NON_EGRESS_REDACTION_MODULES`` lists the conversation
-            # export's part as an internal partition behind it.
+            # The redaction-sink row names the facade as the backup push boundary.
             ("run_snapshot_backup", backup.__name__),
             ("run_sessions_backup", backup.__name__),
             ("_publish_label", backup.__name__),
-            ("_export_cli_conversations", f"{_PARTS_PACKAGE}.conversations"),
         ],
     )
     def test_the_constructs_other_gates_pin_to_backup_py_stay_there(
