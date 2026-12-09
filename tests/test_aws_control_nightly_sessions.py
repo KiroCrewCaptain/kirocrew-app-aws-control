@@ -141,13 +141,13 @@ def _drive_loop(sdk, *, snapshot_due: bool, sessions_due: bool) -> None:
             AsyncMock(return_value=("p", "us-west-2")),
         ),
         mock.patch.object(
-            hooks.aws_consent,
+            aws_consent,
             "probe_identity",
             AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
         ),
         mock.patch.object(hooks.backup_mod, "due_for_nightly", return_value=snapshot_due),
         mock.patch.object(hooks.backup_mod, "due_for_sessions_nightly", return_value=sessions_due),
-        mock.patch.object(hooks.aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
+        mock.patch.object(aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
         mock.patch.object(hooks.backup_mod.storage, "find_drive", return_value="bkt"),
     ):
         _run(hooks._run_once(sdk))
@@ -263,7 +263,7 @@ def _authorized_env(monkeypatch):
         lambda *a, **k: '{"Account": "%s"}' % ACCOUNT,
     )
     monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda *a, **k: True)
-    monkeypatch.setattr(aws_consent, "is_granted", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(aws_consent, "refuse_and_log", AsyncMock(return_value=True))
     monkeypatch.setattr(aws_consent, "read_grant", lambda *a, **k: SimpleNamespace(account=ACCOUNT))
 
 
@@ -484,7 +484,7 @@ class TestAWithheldTranscriptNightlySaysWhy:
                 AsyncMock(return_value=("p", "us-west-2")),
             ),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT)),
             ),

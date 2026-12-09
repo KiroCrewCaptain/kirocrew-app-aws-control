@@ -9,9 +9,11 @@ authorization mocked, so no network or live STS is reached. Traversal hardening 
 from __future__ import annotations
 
 import json
+import logging
 import tarfile
 from pathlib import Path
 from unittest import mock
+from unittest.mock import AsyncMock
 
 import pytest
 from aws_control_backup_helpers import (
@@ -64,12 +66,17 @@ class TestAuthorizeUpload:
                 )
 
     def test_upload_refused_when_app_disabled_during_build(self):
-        # STS agrees, but the app was disabled while the archive built: the
-        # local check catches it before put_file.
+        # STS and the gateway's consent check agree, but the app was disabled while
+        # the archive built: the local check catches it before put_file.
         with (
             mock.patch(
                 "kiro_crew.deploy.engine._checked",
                 return_value=json.dumps({"Account": ACCOUNT}),
+            ),
+            mock.patch("kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=True)),
+            mock.patch(
+                "kiro_crew.aws_consent.read_grant",
+                return_value=mock.Mock(account=ACCOUNT),
             ),
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=False),
         ):
@@ -82,9 +89,10 @@ class TestAuthorizeUpload:
                     payload_kind=backup.KIND_SNAPSHOT,
                 )
 
-    def test_upload_refused_when_s3_consent_no_longer_holds(self):
-        # STS agrees and the app is on, but S3 consent was withdrawn: the
-        # withdrawal reason is surfaced so the audit trail says why.
+    def test_upload_refused_when_s3_consent_no_longer_holds(self, caplog):
+        # STS agrees and the app is on, but S3 consent was withdrawn: the gateway's
+        # consent check refuses, and its refusal line surfaces the withdrawal reason
+        # so the trail says why.
         with (
             mock.patch(
                 "kiro_crew.deploy.engine._checked",
@@ -92,8 +100,9 @@ class TestAuthorizeUpload:
             ),
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=True),
             mock.patch("kiro_crew.aws_consent.is_granted", return_value=(False, "expired")),
+            caplog.at_level(logging.WARNING, logger="kiro_crew.aws_consent"),
         ):
-            with pytest.raises(RuntimeError, match="consent no longer holds.*expired"):
+            with pytest.raises(RuntimeError, match="consent no longer holds"):
                 backup._authorize_upload(
                     ACCOUNT,
                     "p",
@@ -101,12 +110,14 @@ class TestAuthorizeUpload:
                     caller=backup.CALLER_OWNER,
                     payload_kind=backup.KIND_SNAPSHOT,
                 )
+        assert "AWS request refused: expired" in caplog.text
 
     def test_profile_region_and_account_are_checked_against_one_grant_read(self):
         # The stored grant can change between two reads. The first record matches
         # this profile and region but names another account; the second names this
         # account under another profile. Neither record allows the upload, so the
-        # gate must judge one record, not a half of each.
+        # gate must judge one record, not a half of each: the gateway's one consent
+        # decision, and the account its ticket names.
         from kiro_crew import aws_consent
 
         records = [
@@ -133,6 +144,9 @@ class TestAuthorizeUpload:
                 return_value=json.dumps({"Account": ACCOUNT}),
             ),
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=True),
+            mock.patch(
+                "kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=True)
+            ) as consent,
             mock.patch("kiro_crew.aws_consent.read_grant", side_effect=records) as read,
         ):
             with pytest.raises(RuntimeError, match="does not name this account"):
@@ -143,6 +157,7 @@ class TestAuthorizeUpload:
                     caller=backup.CALLER_OWNER,
                     payload_kind=backup.KIND_SNAPSHOT,
                 )
+        assert consent.await_count == 1
         assert read.call_count == 1
 
 

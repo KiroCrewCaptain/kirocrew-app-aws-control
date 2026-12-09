@@ -594,7 +594,7 @@ def run_sessions_backup(
             #
             # The attended owner's withheld run is the one shape with neither: both
             # scheduled-only re-reads are skipped, the recheck short-circuits, and what
-            # remains -- `is_app_enabled`, `aws_consent`, STS -- is not stored in this
+            # remains -- `is_app_enabled`, the gateway's consent, STS -- is not stored in this
             # module's state file and takes no lock of ours, so an exclusive hold would
             # order nothing. Taking none satisfies the invariant directly:
             # `_authorize_upload` and `put_file` sit adjacent with no blocking call
@@ -622,7 +622,8 @@ def run_sessions_backup(
             # status read either.
             #
             # Nothing inside the block re-enters this lock. `_authorize_upload` reaches
-            # `is_app_enabled`, `aws_consent`, an STS call, `_refuse_upload`, and -- for a
+            # `is_app_enabled`, the gateway's consent check (on the gateway's loop, which
+            # takes no lock of ours), an STS call, `_refuse_upload`, and -- for a
             # scheduled caller -- the unattended grant readers and
             # `scheduled_sessions_blocked_reason`. The last two READ this module's state
             # file, which is what the hold above orders them against, but they read it
@@ -937,12 +938,12 @@ def make_job_runner(sdk: Any, kind: str) -> Any:
       leaves. The bucket is still always re-discovered.
 
     Every resolution step is therefore sync. ``accounts.resolve_account_profile``
-    and ``aws_consent.authorize`` are coroutines and are NOT reachable from a
-    worker thread -- ``asyncio.run`` would build a second event loop, which is
-    the failure this package already carries a ``LoopBoundLock`` to avoid
-    -- so this uses the sync cached resolver and lets the sync
-    :func:`_authorize_upload` gate inside each runner make the paid-service
-    decision. That gate is the real one: it re-checks the LIVE account against
+    is a coroutine and is NOT reachable from a worker thread -- ``asyncio.run``
+    would build a second event loop, which is the failure this package already
+    carries a ``LoopBoundLock`` to avoid -- so this uses the sync cached resolver
+    and lets the sync :func:`_authorize_upload` gate inside each runner make the
+    paid-service decision, which it asks the gateway for on the gateway's own
+    loop (``_host.authorize_from_thread``). That gate is the real one: it re-checks the LIVE account against
     the target, that the app is still enabled, that S3 consent still holds for
     this profile+region, and that the recorded grant names THIS account, all
     immediately before ``put_file``. So a run started through the generic
@@ -959,6 +960,14 @@ def make_job_runner(sdk: Any, kind: str) -> Any:
         raise ValueError(f"unknown backup job kind: {kind!r}")
 
     def _run(handle: Any) -> None:
+        from ._host import consent_scope
+
+        # The consent tickets this run's gates obtain serve this run alone: the Job
+        # SDK runs it on a thread of its own, and they go when it ends.
+        with consent_scope():
+            _run_in_scope(handle)
+
+    def _run_in_scope(handle: Any) -> None:
         run = sdk.get(handle.run_id)
         account = run.dedupe_key if run is not None else ""
         # The caller role rides in `params` under JOB_PARAM_CALLER; the account

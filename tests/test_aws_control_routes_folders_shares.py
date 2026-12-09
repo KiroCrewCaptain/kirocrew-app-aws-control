@@ -26,6 +26,7 @@ from aws_control_routes_helpers import (
 )
 
 from backend import routes as routes_mod
+from kiro_crew import aws_consent
 from kiro_crew.apps import backend_sdk
 from kiro_crew.deploy.engine import AWSError
 from kiro_crew.platform.context import LOG_WITHHELD_PLACEHOLDER, PlatformCompositionError
@@ -579,7 +580,7 @@ class TestSharesListForget:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=False)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=False)
             ),
             _drive_found(),
             mock.patch.object(routes_mod.shares_mod, "list_shares", return_value=entries),

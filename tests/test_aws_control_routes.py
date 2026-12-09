@@ -54,6 +54,7 @@ from aws_control_routes_helpers import (
 )
 
 from backend import routes as routes_mod
+from kiro_crew import aws_consent
 from kiro_crew.apps import backend_sdk
 from kiro_crew.deploy.engine import AWSError
 from kiro_crew.platform.context import LOG_WITHHELD_PLACEHOLDER, PlatformCompositionError
@@ -218,7 +219,7 @@ class TestAccountTarget:
                 "resolve_account_profile",
                 AsyncMock(return_value=None),
             ),
-            mock.patch.object(routes_mod.aws_consent, "probe_identity") as probe,
+            mock.patch.object(aws_consent, "probe_identity") as probe,
         ):
             resp = asyncio.run(
                 handlers[("GET", "/drive/{account}")](  # type: ignore[operator]
@@ -938,7 +939,7 @@ class TestDriveUpload:
             _drive_found(),
             mock.patch.object(routes_mod, "is_app_enabled", side_effect=enabled),
             mock.patch.object(
-                routes_mod.aws_consent,
+                aws_consent,
                 "refuse_and_log",
                 AsyncMock(return_value=consent_recheck),
             ),
@@ -1126,7 +1127,7 @@ class TestDriveUpload:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent,
+                aws_consent,
                 "refuse_and_log",
                 AsyncMock(side_effect=[True, False]),
             ),

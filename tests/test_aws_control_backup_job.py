@@ -24,6 +24,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from named_cases_helpers import named_cases
 
+from kiro_crew import aws_consent
 from kiro_crew.apps import job_sdk
 import harness
 from backend import hooks
@@ -84,8 +85,24 @@ class TestEveryUploadRefusalIsAudited:
     """
 
     @staticmethod
-    def _arrange(stack: ExitStack, **over: Any) -> mock.MagicMock:
-        """Put every check in a PASSING state, so each case fails exactly one."""
+    def _grant(account: str) -> aws_consent.Grant:
+        return aws_consent.Grant(
+            service=aws_consent.SERVICE_S3,
+            profile=PROFILE,
+            region=REGION,
+            account=account,
+            arn="",
+            granted_at="",
+        )
+
+    @classmethod
+    def _arrange(cls, stack: ExitStack, **over: Any) -> mock.MagicMock:
+        """Put every check in a PASSING state, so each case fails exactly one.
+
+        The gateway's consent check runs for real (``aws_consent.refuse_and_log``):
+        the local grant check, the recorded grant, and the live account its probe
+        answers are what each case varies.
+        """
         stack.enter_context(
             mock.patch(
                 "kiro_crew.deploy.engine._checked",
@@ -100,7 +117,12 @@ class TestEveryUploadRefusalIsAudited:
         granted = stack.enter_context(mock.patch("kiro_crew.aws_consent.is_granted"))
         granted.return_value = over.get("granted", (True, ""))
         grant = stack.enter_context(mock.patch("kiro_crew.aws_consent.read_grant"))
-        grant.return_value = over.get("grant", SimpleNamespace(account=ACCOUNT))
+        grant.return_value = over.get("grant", cls._grant(ACCOUNT))
+        probed = aws_consent.Identity(ok=True, account=over.get("probed", ACCOUNT))
+        stack.enter_context(
+            mock.patch("kiro_crew.aws_consent.probe_identity", AsyncMock(return_value=probed))
+        )
+        stack.enter_context(mock.patch("kiro_crew.aws_consent._revoke_on_drift"))
         stack.enter_context(
             mock.patch.object(backup._STOP, "is_set", return_value=over.get("stopping", False))
         )
@@ -112,10 +134,20 @@ class TestEveryUploadRefusalIsAudited:
             ("live account mismatch", {"live": "999988887777"}, "no longer points at"),
             ("app disabled", {"enabled": False}, "was disabled during"),
             ("consent not granted", {"granted": (False, "revoked_by_owner")}, "no longer holds"),
-            ("grant missing", {"grant": None}, "was withdrawn during"),
+            # The gateway's consent check finds no grant to verify, and issues nothing.
+            ("grant missing", {"grant": None}, "no longer holds"),
+            # The gateway's live probe finds the profile on another account than the
+            # grant names, withdraws the grant, and issues nothing.
             (
                 "grant names another account",
-                {"grant": SimpleNamespace(account="999988887777")},
+                {"grant": _grant.__func__("999988887777")},
+                "no longer holds",
+            ),
+            # The gateway verified a grant for the account its own probe found, which is
+            # not the account this gate's STS call found: the ticket is for another one.
+            (
+                "ticket names another account",
+                {"grant": _grant.__func__("999988887777"), "probed": "999988887777"},
                 "does not name this account",
             ),
         ],
@@ -411,11 +443,11 @@ def _enabled_owner_env():
             AsyncMock(return_value=(PROFILE, REGION)),
         ),
         mock.patch.object(
-            routes_mod.aws_consent,
+            aws_consent,
             "probe_identity",
             AsyncMock(return_value=SimpleNamespace(ok=True, account=ACCOUNT, arn="", detail="")),
         ),
-        mock.patch.object(routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
+        mock.patch.object(aws_consent, "refuse_and_log", AsyncMock(return_value=True)),
         mock.patch.object(routes_mod.storage_mod, "find_drive", return_value=BUCKET),
         # Platform availability is tested in test_aws_control_windows.py; pinned
         # True here so dispatch tests also run on the Windows shard.

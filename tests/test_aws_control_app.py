@@ -28,6 +28,7 @@ from aws_control_app_helpers import (  # noqa: F401 -- fixtures are used by name
     _registered,
     _request,
 )
+from kiro_crew.deploy import engine as deploy_engine
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 from kiro_crew import aws_consent
@@ -111,7 +112,7 @@ def _snapshot_of(
 
     with (
         mock.patch.object(deploy_profiles, "load_registry", return_value=registry),
-        mock.patch.object(accounts_mod.aws_consent, "probe_identity", side_effect=probe),
+        mock.patch.object(aws_consent, "probe_identity", side_effect=probe),
         mock.patch.object(accounts_mod, "classify_profile", AsyncMock(return_value=kind)),
     ):
         return asyncio.run(accounts_mod.list_accounts(refresh=True))
@@ -188,7 +189,7 @@ class TestAggregation:
 
         with (
             mock.patch.object(deploy_profiles, "load_registry", return_value=registry),
-            mock.patch.object(accounts_mod.aws_consent, "probe_identity", side_effect=probe),
+            mock.patch.object(aws_consent, "probe_identity", side_effect=probe),
             mock.patch.object(
                 accounts_mod, "classify_profile", AsyncMock(return_value=accounts_mod.KIND_OTHER)
             ),
@@ -210,7 +211,7 @@ class TestReconnect:
         def run_aws(args: list[str], profile: str, timeout: int = 30):
             return responses.get(args[2], (1, "", "not set"))
 
-        with mock.patch.object(accounts_mod.engine, "run_aws", side_effect=run_aws):
+        with mock.patch.object(deploy_engine, "run_aws", side_effect=run_aws):
             return asyncio.run(accounts_mod.classify_profile("p"))
 
     def test_sso_session_classifies_sso(self):
@@ -628,13 +629,13 @@ class TestConsentTargetTracksTheOperation:
         with (
             mock.patch.object(accounts_mod, "list_accounts", AsyncMock(return_value=snapshot)),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=self.ACCOUNT)),
             ),
             mock.patch.object(hooks.backup_mod, "due_for_nightly", return_value=True),
             mock.patch.object(hooks.backup_mod, "due_for_sessions_nightly", return_value=False),
-            mock.patch.object(hooks.aws_consent, "refuse_and_log", refuse_and_log),
+            mock.patch.object(aws_consent, "refuse_and_log", refuse_and_log),
         ):
             asyncio.run(hooks._run_once(mock.Mock(start_async=AsyncMock())))
             operation = asyncio.run(accounts_mod.resolve_account_profile(self.ACCOUNT))
@@ -653,7 +654,7 @@ class TestConsentTargetTracksTheOperation:
         sdk = mock.Mock(start_async=AsyncMock())
         with (
             mock.patch.object(accounts_mod, "list_accounts", AsyncMock(return_value=snapshot)),
-            mock.patch.object(hooks.aws_consent, "probe_identity") as probe,
+            mock.patch.object(aws_consent, "probe_identity") as probe,
             mock.patch.object(hooks.backup_mod, "due_for_nightly") as due,
         ):
             asyncio.run(hooks._run_once(sdk))
@@ -782,13 +783,13 @@ class TestConsentTargetTracksTheOperation:
         with (
             mock.patch.object(accounts_mod, "list_accounts", AsyncMock(return_value=snapshot)),
             mock.patch.object(
-                hooks.aws_consent,
+                aws_consent,
                 "probe_identity",
                 AsyncMock(return_value=aws_consent.Identity(ok=True, account=self.ACCOUNT)),
             ),
             mock.patch.object(hooks.backup_mod, "due_for_nightly", return_value=True),
             mock.patch.object(hooks.backup_mod, "due_for_sessions_nightly", return_value=False),
-            mock.patch.object(hooks.aws_consent, "refuse_and_log", refuse_and_log),
+            mock.patch.object(aws_consent, "refuse_and_log", refuse_and_log),
         ):
             asyncio.run(hooks._run_once(mock.Mock(start_async=AsyncMock())))
 
@@ -925,7 +926,7 @@ class TestDriveGuards:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=False)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=False)
             ),
             mock.patch.object(routes_mod.storage_mod, "find_drive") as find,
         ):
@@ -957,7 +958,7 @@ class TestDriveGuards:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(routes_mod.storage_mod, "find_drive", return_value=None),
             mock.patch.object(routes_mod.storage_mod, "create_drive") as create,
@@ -979,7 +980,7 @@ class TestDriveGuards:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(routes_mod.storage_mod, "find_drive", return_value=None),
             mock.patch.object(
@@ -1004,7 +1005,7 @@ class TestDriveGuards:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(routes_mod.storage_mod, "find_drive", return_value=None),
             mock.patch.object(routes_mod.storage_mod, "create_drive", create),
@@ -1079,7 +1080,7 @@ class TestDriveGuards:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(drive_mod, "bucket_hardening", return_value=aws),
             mock.patch.object(storage, "new_bucket_name", return_value=bucket),
@@ -1135,7 +1136,7 @@ class TestDriveGuards:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(
                 routes_mod.storage_mod, "find_drive", return_value="kirocrew-drive-abc"
@@ -1161,7 +1162,7 @@ class TestDriveGuards:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(
                 routes_mod.storage_mod, "find_drive", return_value="kirocrew-drive-abc"
@@ -1236,7 +1237,7 @@ class TestCosts:
             p3,
             mock.patch.object(routes_mod.costs_mod, "read_cached", return_value=stale),
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=False)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=False)
             ),
         ):
             resp = asyncio.run(
@@ -1268,7 +1269,7 @@ class TestBackup:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(
                 routes_mod.storage_mod, "find_drive", return_value="kirocrew-drive-abc"
@@ -1290,7 +1291,7 @@ class TestBackup:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(
                 routes_mod.storage_mod, "find_drive", return_value="kirocrew-drive-abc"
@@ -1394,14 +1395,14 @@ class TestRound3Hardening:
         assert plan["kind"] == accounts_mod.KIND_OTHER
 
     def test_hostile_profile_name_is_not_classified_via_argv(self):
-        with mock.patch.object(accounts_mod.engine, "run_aws") as run:
+        with mock.patch.object(deploy_engine, "run_aws") as run:
             kind = asyncio.run(accounts_mod.classify_profile("evil name"))
         assert kind == accounts_mod.KIND_OTHER
         run.assert_not_called()
 
     def test_classification_failure_degrades_one_profile_not_the_listing(self):
         with mock.patch.object(
-            accounts_mod.engine, "run_aws", side_effect=FileNotFoundError("no aws")
+            deploy_engine, "run_aws", side_effect=FileNotFoundError("no aws")
         ):
             kind = asyncio.run(accounts_mod.classify_profile("fine-profile"))
         assert kind == accounts_mod.KIND_OTHER
@@ -1424,7 +1425,7 @@ class TestRound3Hardening:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(routes_mod.storage_mod, "find_drive", side_effect=find),
             mock.patch.object(routes_mod.storage_mod, "create_drive", side_effect=create),
@@ -1456,7 +1457,7 @@ class TestRound3Hardening:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(
                 routes_mod.storage_mod, "find_drive", return_value="kirocrew-drive-abc"
@@ -1490,7 +1491,7 @@ class TestPublishGovernance:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(
                 routes_mod.storage_mod, "find_drive", return_value="kirocrew-drive-abc"
@@ -1551,7 +1552,7 @@ class TestBackupNotShareable:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(
                 routes_mod.storage_mod, "find_drive", return_value="kirocrew-drive-abc"
@@ -1579,7 +1580,7 @@ class TestBackupNotShareable:
             p2,
             p3,
             mock.patch.object(
-                routes_mod.aws_consent, "refuse_and_log", AsyncMock(return_value=True)
+                aws_consent, "refuse_and_log", AsyncMock(return_value=True)
             ),
             mock.patch.object(
                 routes_mod.storage_mod, "find_drive", return_value="kirocrew-drive-abc"

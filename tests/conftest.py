@@ -13,12 +13,18 @@ The isolated host (data home, AWS config, git) is the repository's root
   models a gateway without one of them replaces it.
 * This app's seam providers are registered on the host's registry, as
   ``on_startup`` registers them.
+* A gateway event loop runs on a thread of its own for the whole session, and is
+  the loop ``on_startup`` would have bound, so a job thread's consent check
+  (``_host.authorize_from_thread``) has a running loop to ask on, as in the gateway.
 """
 
 from __future__ import annotations
 
+import asyncio
 import sys
+import threading
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -27,8 +33,28 @@ if str(TESTS) not in sys.path:
     sys.path.insert(0, str(TESTS))
 
 
+@pytest.fixture(scope="session")
+def gateway_loop():
+    """The gateway's event loop: running on its own thread until the session ends."""
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+
+    def _serve() -> None:
+        asyncio.set_event_loop(loop)
+        loop.call_soon(ready.set)
+        loop.run_forever()
+
+    thread = threading.Thread(target=_serve, name="test-gateway-loop", daemon=True)
+    thread.start()
+    assert ready.wait(30), "the test gateway loop did not start"
+    yield loop
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(30)
+    loop.close()
+
+
 @pytest.fixture(autouse=True)
-def bound_ctx(_isolated_home: Path):
+def bound_ctx(_isolated_home: Path, gateway_loop: asyncio.AbstractEventLoop):
     """The context ``register_routes`` / ``on_startup`` would bind, for every test."""
     from harness import host_data_granted, make_ctx
 
@@ -37,7 +63,7 @@ def bound_ctx(_isolated_home: Path):
     ctx = make_ctx()
     previous = _host.context()
     _host.bind(ctx)
-    with host_data_granted():
+    with host_data_granted(), mock.patch.object(_host, "_gateway_loop", gateway_loop):
         yield ctx
     _host.bind(previous)
 

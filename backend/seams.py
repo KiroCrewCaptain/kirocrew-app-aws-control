@@ -20,8 +20,12 @@ manifest name, the same one the built-in registered under, so an adopted copy
 replaces the built-in's providers rather than colliding with them.
 
 Every provider method looks its target up on the owning module at call time, so
-a test that patches that module's function patches what core reaches too. A
-provider answers whether or not the app is enabled, as the built-in's did.
+a test that patches that module's function patches what core reaches too. Each
+answer reads the CLI through the gateway's ``ctx.aws_cli``, which runs nothing for
+an app the owner switched off, so while this app is off a profile reads as
+declaring no region and as not signing in through SSO, and no key verifies, so the
+consent target is the registry default the fallback names. The built-in answered
+whether or not it was enabled.
 """
 
 from __future__ import annotations

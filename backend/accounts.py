@@ -7,11 +7,11 @@ profiles ("keys"), and the page shows one row per account. This module is the
 fold between the two.
 
 Everything here is read-only against AWS and free: the only call made is
-``sts:GetCallerIdentity`` (via :func:`kiro_crew.aws_consent.probe_identity`,
-shared with the consent surface so the two never disagree about what a
-profile resolves to), plus ``aws configure get`` reads to classify HOW a
-profile authenticates. Both go through the deploy engine's sandboxed CLI
-chokepoint; neither reads a credential file.
+``sts:GetCallerIdentity`` (``ctx.aws_cli.probe_identity``, the consent
+surface's own probe, so the two never disagree about what a profile resolves
+to), plus ``aws configure get`` reads to classify HOW a profile authenticates.
+Both go through the gateway's AWS CLI chokepoint (``ctx.aws_cli``); neither
+reads a credential file.
 
 Names-only invariant (inherited, load-bearing): this module stores profile
 names, regions, probe outcomes and display metadata. It never reads, writes,
@@ -33,9 +33,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._host import aws_consent
+from . import _host
 from ._host import aws_profiles
-from ._host import engine
 from .aws_values import DEFAULT_REGION, PROFILE_RE, REGION_RE, now_iso
 from .loop_lock import LoopBoundLock
 
@@ -189,7 +188,7 @@ def aws_cli_is_v1() -> bool:
     next time. v1 refuses the listing on every call, and its ``--version`` line
     starts ``aws-cli/1.``.
     """
-    rc, out, err = engine.run_aws(["--version"], "")
+    rc, out, err = _host.aws_cli().run(["--version"], "")
     return rc == 0 and ((out or "") + (err or "")).lstrip().startswith("aws-cli/1.")
 
 
@@ -217,7 +216,7 @@ async def classify_profile(name: str) -> str:
     ):
         try:
             rc, out, _err = await asyncio.to_thread(
-                engine.run_aws, ["configure", "get", setting], name, 10
+                _host.aws_cli().run, ["configure", "get", setting], name, 10
             )
         except Exception:
             # A broken CLI resolution must degrade ONE profile's badge, not
@@ -248,7 +247,7 @@ async def configured_region(name: str) -> str:
     """
     try:
         rc, out, _err = await asyncio.to_thread(
-            engine.run_aws, ["configure", "get", "region"], name, 10
+            _host.aws_cli().run, ["configure", "get", "region"], name, 10
         )
     except Exception:
         logger.debug("configured_region failed for %s", name, exc_info=True)
@@ -305,13 +304,25 @@ def reconnect_plan(kind: str, name: str) -> dict[str, Any]:
     }
 
 
+def _probe_refused_detail(exc: PermissionError) -> str:
+    """The row's reason when the gateway refused the identity probe: its code only."""
+    reason = getattr(exc, "reason", "")
+    code = reason if isinstance(reason, str) and reason.isidentifier() else "refused"
+    return f"Kiro Crew did not run the identity check ({code})."
+
+
 async def _fold_profile(
     entry: dict[str, str], default_name: str, *, refresh: bool = False
 ) -> ProfileView:
     """Probe + classify one registry entry into its view."""
     name = entry["name"]
     region = entry.get("region") or DEFAULT_REGION
-    identity = await aws_consent.probe_identity(name, region, use_cache=not refresh)
+    try:
+        identity = await _host.probe_identity(name, region, refresh=refresh)
+    except PermissionError as exc:
+        # The gateway declined to run the probe (the operation not approved, the
+        # app switched off): one row reads unverified rather than the listing failing.
+        identity = _host.UnverifiedIdentity(detail=_probe_refused_detail(exc))
     kind = await classify_profile(name)
     return ProfileView(
         name=name,

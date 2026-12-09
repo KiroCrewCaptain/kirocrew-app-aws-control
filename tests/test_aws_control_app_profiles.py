@@ -24,6 +24,7 @@ from aws_control_app_helpers import (  # noqa: F401 -- fixtures are used by name
 from harness import host_data_granted
 
 from backend import routes as routes_mod
+from kiro_crew.deploy import engine as deploy_engine
 from kiro_crew import aws_consent
 from kiro_crew.deploy import profiles as deploy_profiles
 
@@ -264,7 +265,7 @@ class TestProfileDiscovery:
                 deploy_profiles, "discover_aws_profiles", return_value=None
             ),
             mock.patch.object(
-                routes_mod.accounts_mod.engine, "run_aws", side_effect=self._aws_cli_v1
+                deploy_engine, "run_aws", side_effect=self._aws_cli_v1
             ),
             mock.patch.object(deploy_profiles, "locked_registry") as locked,
         ):
@@ -288,10 +289,11 @@ class TestProfileDiscovery:
     )
     def test_the_version_probe_names_only_a_working_v1(self, answer, expected):
         with mock.patch.object(
-            routes_mod.accounts_mod.engine, "run_aws", return_value=answer
+            deploy_engine, "run_aws", return_value=answer
         ) as run_aws:
             assert routes_mod.accounts_mod.aws_cli_is_v1() is expected
-        run_aws.assert_called_once_with(["--version"], "")
+        # The gateway runs it with its own default timeout.
+        run_aws.assert_called_once_with(["--version"], "", 30)
 
     def test_available_on_windows_keeps_the_platform_answer(self):
         # Windows cannot enumerate profiles at all, and the page has copy naming
@@ -423,7 +425,7 @@ class TestProfileUnregister:
             mock.patch.object(deploy_profiles, "create_aws_profile") as configure,
             mock.patch.object(deploy_profiles, "discover_aws_profiles") as discover,
             mock.patch.object(
-                routes_mod.aws_consent, "revoke_for_profile", side_effect=_fake_revoke
+                aws_consent, "revoke_for_profile", side_effect=_fake_revoke
             ) as revoke,
             mock.patch.object(routes_mod.accounts_mod, "invalidate_cache") as invalidated,
         ):
@@ -539,7 +541,7 @@ class TestProfileUnregister:
             p2,
             mock.patch.object(deploy_profiles, "load_registry", return_value=reg),
             mock.patch.object(deploy_profiles, "locked_registry", _fake_locked),
-            mock.patch.object(routes_mod.aws_consent, "revoke_for_profile", return_value=[]),
+            mock.patch.object(aws_consent, "revoke_for_profile", return_value=[]),
             mock.patch.object(routes_mod.accounts_mod, "invalidate_cache"),
             mock.patch.object(routes_mod, "_audit") as audit,
         ):
@@ -634,7 +636,7 @@ class TestARefusedGrantTouchesNothing:
             mock.patch.object(deploy_profiles, "discover_aws_profiles") as discover,
             mock.patch.object(deploy_profiles, "load_registry") as load,
             mock.patch.object(deploy_profiles, "locked_registry") as locked,
-            mock.patch.object(routes_mod.aws_consent, "revoke_for_profile") as revoke,
+            mock.patch.object(aws_consent, "revoke_for_profile") as revoke,
             mock.patch("kiro_crew.deploy.iam.policy_json") as policy,
             mock.patch.object(routes_mod.accounts_mod, "invalidate_cache") as invalidated,
         ):

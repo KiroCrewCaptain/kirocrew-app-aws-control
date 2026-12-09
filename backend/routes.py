@@ -57,9 +57,10 @@ GUARDS, in order, and why each exists:
    any authenticated app token would hand out through one door what is
    locked behind another. The host's own owner gate (``ctx.require_owner``)
    encodes the rule, the same predicate ``aws_consent`` and ``mcp_apps`` use.
-3. **Consent** — every handler that reaches AWS calls
-   ``aws_consent.refuse_and_log`` (``s3`` or ``ce``) with the profile+region
-   it is about to use. Fails closed; the page renders the consent card.
+3. **Consent** — every handler that reaches AWS asks the gateway's
+   ``ctx.aws_cli.authorize`` (``s3`` or ``ce``) for the profile+region it is
+   about to use, and the gateway refuses a paid call made without the ticket it
+   issues. Fails closed; the page renders the consent card.
 4. **Restricted-session refusal + SEL audit** on every mutation, matching
    the deploy handlers' discipline.
 5. **Two-call confirm on billable resource creation** (bucket bootstrap):
@@ -373,7 +374,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
-    from ._host import aws_consent  # noqa: F401
     from . import accounts as accounts_mod  # noqa: F401
     from . import backup as backup_mod  # noqa: F401
     from . import costs as costs_mod  # noqa: F401
