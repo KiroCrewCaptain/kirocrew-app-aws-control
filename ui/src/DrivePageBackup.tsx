@@ -60,25 +60,23 @@ const START_ERROR_KEYS: Record<string, string> = {
  */
 const BACKUP_BLOCKED_KEYS = {
   host: 'apps.awsControl.console.backup_nightly_sessions_blocked_host',
-  redaction: 'apps.awsControl.console.backup_nightly_sessions_blocked_redaction',
   otherAccount: 'apps.awsControl.console.backup_nightly_sessions_blocked_other_account',
   other: 'apps.awsControl.console.backup_nightly_sessions_blocked_other',
 } as const
 
-/* The two "you can still start it yourself" lines, literal for the same reason as
-   the map above: named property access keeps each key findable by the i18n gate. */
+/* The "you can still start it yourself" line, literal for the same reason as the
+   map above: named property access keeps the key findable by the i18n gate. */
 const BACKUP_NEXT_KEYS = {
   generic: 'apps.awsControl.console.backup_nightly_sessions_blocked_next',
-  redaction: 'apps.awsControl.console.backup_nightly_sessions_blocked_next_redaction',
 } as const
 
 /* The snapshot kind's blocked line. Its own key rather than the sessions one:
    the two switches sit on the same page, so the sentence names the kind it is
    under instead of leaving the reader to guess which toggle a shared line answers.
-   The snapshot kind has exactly one condition -- no host-capability or redaction
-   gate applies to it -- so there is one key and no generic fallback: a code this
-   build does not recognise renders no notice rather than a dead catalogue string
-   no backend ever produces. */
+   The snapshot kind has exactly one condition -- no host-capability gate applies
+   to it -- so there is one key and no generic fallback: a code this build does
+   not recognise renders no notice rather than a dead catalogue string no backend
+   ever produces. */
 const SNAPSHOT_BLOCKED_KEYS = {
   otherAccount: 'apps.awsControl.console.backup_nightly_blocked_other_account',
 } as const
@@ -101,7 +99,6 @@ function nightlyBlockedNextText(): string {
 function nightlySessionsBlockedText(code: string): string {
   switch (code) {
     case 'host_unsupported': return i18nT(BACKUP_BLOCKED_KEYS.host)
-    case 'redaction_on': return i18nT(BACKUP_BLOCKED_KEYS.redaction)
     case 'other_account': return i18nT(BACKUP_BLOCKED_KEYS.otherAccount)
     default: return i18nT(BACKUP_BLOCKED_KEYS.other)
   }
@@ -109,22 +106,24 @@ function nightlySessionsBlockedText(code: string): string {
 
 /* Which "you can still start it yourself" line to offer under the notice, or
    null for none. The manual run is per-account and per-kind, so it is a real next
-   step for a grant withheld by a setting or recorded on an account the schedule
-   does not visit -- and NOT one on a host that cannot produce the archive at all,
-   where that same run refuses with the same capability answer. Naming a click
-   that fails is worse than naming none.
-
-   `redaction_on` gets its OWN line because there the manual run's outcome is the
-   very thing the notice above it withheld: the nightly stands down precisely
-   because the sessions archive has no redaction seam (it has two bundle roots, so
-   `prepare_redacted_copy` refuses it), and the button uploads those same bytes
-   unredacted. The backend calls that owner "present and choosing knowingly", which
-   is only true if the page says what the choice is -- and the operator reading this
-   notice is by definition one who asked for redaction. */
+   step for a grant recorded on an account the schedule does not visit -- and NOT
+   one on a host that cannot produce the archive at all, where that same run
+   refuses with the same capability answer. Naming a click that fails is worse
+   than naming none. */
 function nightlySessionsBlockedNextText(code: string): string | null {
   if (code === 'host_unsupported') return null
-  if (code === 'redaction_on') return i18nT(BACKUP_NEXT_KEYS.redaction)
   return i18nT(BACKUP_NEXT_KEYS.generic)
+}
+
+/* How many entries the last sessions run left out, or 0 for none to report. The
+   gateway builds that archive and leaves out what it cannot carry, a chat image
+   among them, so a run line alone would let the reader believe every file is in
+   the backup. Only a positive whole number is shown: 0, an absent count (a
+   snapshot run, or one recorded before the gateway built the archive) and a
+   value that is not a count all show nothing. */
+function runLeftOut(kind: BackupKind, run: BackupRun | undefined): number {
+  const count = kind === 'sessions' ? run?.left_out : undefined
+  return typeof count === 'number' && Number.isInteger(count) && count > 0 ? count : 0
 }
 
 const BACKUP_KIND_LABEL_KEY: Record<BackupKind, string> = {
@@ -203,6 +202,7 @@ function BackupRow({
   // The app's ledger records only successes, so without this the row would simply
   // stop spinning -- which is itself a false statement about what happened.
   const failed = !busy ? (job?.lastFailed ?? null) : null
+  const leftOut = runLeftOut(kind, run)
   // Which refusals a retry can actually clear, enumerated from the route rather
   // than special-cased one at a time. `aws_call_failed` is a 502 from a live AWS
   // call and is the only genuinely transient one; a transport-level `http_5xx`
@@ -243,13 +243,20 @@ function BackupRow({
               ? i18nT('apps.awsControl.console.backup_never_recorded')
               : i18nT('apps.awsControl.console.backup_never')}
         </div>
-        {/* The line above reports ONE run, because the ledger keeps one record per
-            kind: a second nightly overwrites the first while both archives stay in
+        {/* Directly under the run line it qualifies: that run's archive is missing
+            these entries, and nothing else on the page says so. */}
+        {leftOut > 0 && (
+          <div className="text-[12px] text-warn" data-testid={`backup-left-out-${kind}`}>
+            {i18nT('apps.awsControl.console.backup_left_out', { count: leftOut, items: fmtNumber(leftOut) })}
+          </div>
+        )}
+        {/* The run line above reports ONE run, because the ledger keeps one record
+            per kind: a second nightly overwrites the first while both archives stay in
             the drive. Alone it therefore reads as a drive holding one archive. This
             count is what the install has a record of -- not the drive's contents --
             and it opens the list that can say more.
 
-            Rendered only when the count EXCEEDS what the line above implies: a run
+            Rendered only when the count EXCEEDS what the run line implies: a run
             line already accounts for one archive, so `> 1` there and `> 0` on a row
             that shows no run at all. A row whose two lines would agree says nothing
             the first line did not, and permanent furniture on every backed-up row

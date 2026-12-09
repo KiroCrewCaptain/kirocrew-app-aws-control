@@ -90,6 +90,17 @@ jobs:
       - name: Build
         run: npm run build
 
+      # The build output, kept even when a later step fails: a change can take
+      # its committed bundle from this artifact (`gh run download`) instead of a
+      # local build, and the next step proves the two match.
+      - name: Upload the built bundle
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ui-dist
+          path: ui/dist/
+          retention-days: 14
+
       - name: The committed bundle is the build output
         run: git diff --exit-code -- dist
 

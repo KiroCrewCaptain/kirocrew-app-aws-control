@@ -370,11 +370,17 @@ export interface LibraryResponse {
   artifacts: LibraryArtifact[]
 }
 
-/** One backup run's most recent artifact. */
+/** One backup run's most recent artifact.
+ *
+ *  `left_out` is how many entries the gateway's walk left out of a sessions
+ *  archive (a chat image is not text, so it is one of them), 0 included. Absent on
+ *  a snapshot run and on a sessions run recorded before the gateway built the
+ *  archive. */
 export interface BackupRun {
   key: string
   bytes: number
   at: string
+  left_out?: number
 }
 
 /** The two backup kinds: a workspace/memory snapshot and a sessions archive. */

@@ -366,30 +366,6 @@ describe('DrivePage sections: error surfaces reach the agent', () => {
     )
   })
 
-  it('the redaction hold names what the manual run does to the archive', async () => {
-    // The nightly stands down here because the sessions archive has no redaction
-    // seam, and the manual run uploads those same bytes unredacted. An operator who
-    // asked for redaction is the LAST one who should learn that by pressing it, so
-    // this state gets its own next step and must not fall back to the generic line.
-    vi.mocked(awsControlApi.backup).mockResolvedValue({
-      ...emptyBackup,
-      nightlySessions: true,
-      nightlySessionsBlocked: 'redaction_on',
-    } as never)
-    await renderDrive('backup')
-
-    const blocked = await screen.findByTestId('backup-nightly-sessions-blocked')
-    expect(blocked.textContent).toContain(
-      i18nT('apps.awsControl.console.backup_nightly_sessions_blocked_redaction'),
-    )
-    expect(blocked.textContent).toContain(
-      i18nT('apps.awsControl.console.backup_nightly_sessions_blocked_next_redaction'),
-    )
-    expect(blocked.textContent).not.toBe(
-      i18nT('apps.awsControl.console.backup_nightly_sessions_blocked_redaction'),
-    )
-  })
-
   it('a host that cannot produce the archive is NOT offered the manual run', async () => {
     // The manual run answers the capability question the same way and refuses, so
     // offering it here names a click that fails. Paired with the test above, which
