@@ -37,7 +37,7 @@ gate. The functions are sync (subprocess-bound) — call via
 # This module is the drive storage engine's facade and keeps its object operations:
 # every name is reached as ``backend.storage.<name>``.
 # A read is served by the owner that binds the name, and a write -- ``monkeypatch.setattr``,
-# ``mock.patch`` -- reaches every owner holding it (:mod:`kiro_crew._facade_mirror`), so a
+# ``mock.patch`` -- reaches every owner holding it (:mod:`backend._facade_mirror`), so a
 # test patches this module and never an owner. Owners never import this module. New
 # work goes to the owner of its responsibility, or here for an object operation:
 #
@@ -61,7 +61,8 @@ import sys as _sys
 from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import quote
 
-from ._host import _facade_mirror, platform_compat
+from . import _facade_mirror
+from ._host import platform_compat
 from .storage_drive import _MAX_KEY_LEN, SECTION_PREFIXES, section_key
 from .storage_versions import (
     _DELETE_BATCH_MAX,
@@ -74,6 +75,7 @@ from .storage_versions import (
 )
 from ._host import engine
 from ._host import AWSError, _checked
+from .aws_values import DEFAULT_REGION, trimmed_stderr
 
 logger = logging.getLogger(__name__)
 
@@ -981,7 +983,7 @@ def head_object_meta(
         return None
     raise AWSError(
         "head-object failed — cannot tell whether the key exists. "
-        f"({engine._trimmed_stderr(err)})"
+        f"({trimmed_stderr(err)})"
     )
 
 
@@ -1002,7 +1004,7 @@ def presign(
             "--expires-in",
             str(expires),
             "--region",
-            region or engine.DEFAULT_REGION,
+            region or DEFAULT_REGION,
         ],
         profile,
         action="s3:GetObject",
@@ -1223,3 +1225,6 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from ._host import carveout_shadowed_by_foreign_mask  # noqa: F401
     from ._host import crew_home_visible_spellings  # noqa: F401
     from ._host import effective_sandbox_mode  # noqa: F401
+    from .aws_values import DENY_INSECURE_TRANSPORT_SID  # noqa: F401
+    from .aws_values import TAG_MANAGED  # noqa: F401
+    from .aws_values import deny_insecure_transport_statement  # noqa: F401

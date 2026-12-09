@@ -25,6 +25,7 @@ from .common import (
     _unsupported,
 )
 from .._host import AWSError
+from ..aws_values import PROFILE_RE, SERVICE_COST_EXPLORER
 
 # --------------------------------------------------------------------------
 # Accounts + reconnect (foundations)
@@ -106,7 +107,7 @@ async def _handle_profiles_available(request: web.Request) -> web.Response:  # n
     rows = [
         {"name": accounts_mod._safe_field(name), "registered": name in registered}
         for name in (available or [])
-        if aws_consent._PROFILE_RE.match(name)
+        if PROFILE_RE.match(name)
     ]
     return web.json_response(
         {
@@ -191,7 +192,7 @@ async def _handle_profiles_register(request: web.Request) -> web.Response:
             f"{len(unknown)} name(s) are not profiles on this machine",
             "unknown_profile",
         )
-    if any(not aws_consent._PROFILE_RE.match(n) for n in requested):
+    if any(not PROFILE_RE.match(n) for n in requested):
         return _bad_request("a profile name is not in the accepted form", "invalid_names")
 
     # The gateway refuses a name listed twice, so each goes once, in order.
@@ -242,7 +243,7 @@ async def _handle_profiles_unregister(request: web.Request) -> web.Response:
     if not isinstance(raw, list) or not raw:
         return _bad_request("names must be a non-empty list", "invalid_names")
     requested = [str(n) for n in raw][:_MAX_REGISTERED]
-    if any(not aws_consent._PROFILE_RE.match(n) for n in requested):
+    if any(not PROFILE_RE.match(n) for n in requested):
         return _bad_request("a profile name is not in the accepted form", "invalid_names")
 
     targets = set(requested)
@@ -285,7 +286,7 @@ async def _handle_costs(request: web.Request) -> web.Response:
     refresh = request.rel_url.query.get("refresh") == "1"
     if costs_mod.is_fresh(cached) and not refresh:
         return web.json_response({"fresh": True, **(cached or {})})
-    denied = await _consent(aws_consent.SERVICE_COST_EXPLORER, profile, region)
+    denied = await _consent(SERVICE_COST_EXPLORER, profile, region)
     if denied:
         # Stale-but-present beats nothing: label the age, keep the page alive.
         if cached:

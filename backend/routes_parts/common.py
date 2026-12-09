@@ -27,9 +27,10 @@ from .. import storage as storage_mod
 from .._host import is_app_enabled
 from .._host import require_owner
 from .._host import AWSError
-from .._host import LoopBoundLock
 from .._host import publish_denied_reason
 from .._host import sel
+from ..aws_values import SERVICE_S3
+from ..loop_lock import LoopBoundLock
 
 logger = logging.getLogger(__name__.rpartition(".routes_parts.")[0] + ".routes")
 
@@ -488,20 +489,14 @@ def _guarded(handler: Handler) -> Handler:
         denied = await _owner_refusal(request)
         if denied is not None:
             logger.warning(
-                "refused aws-control access: account portal is a dashboard "
-                "owner surface (app=%s)",
-                request.get("app"),
+                "refused aws-control access: account portal is a dashboard owner surface"
             )
             # The permission DECISION must reach SEL, not just the logger --
             # an app token probing the account portal is exactly the event
             # an incident review asks about. The host's gate audits its own
-            # denial as ``aws-control.access`` too; this row keeps the path.
-            await _audit(
-                "access",
-                request.path,
-                "denied",
-                error=f"non-owner caller (app={request.get('app') or ''})",
-            )
+            # denial as ``aws-control.access`` too, with the caller it resolved;
+            # this row keeps the path.
+            await _audit("access", request.path, "denied", error="non-owner caller")
             return denied
         try:
             return await handler(request)
@@ -711,7 +706,7 @@ async def _reauthorize_in_lock(
             "this connection changed while the request was queued; nothing was written",
             "account_mismatch",
         )
-    denied = await _consent(aws_consent.SERVICE_S3, profile, region)
+    denied = await _consent(SERVICE_S3, profile, region)
     if denied:
         return denied
     try:

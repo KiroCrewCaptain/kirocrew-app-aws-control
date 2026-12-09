@@ -13,7 +13,6 @@ from typing import IO, Any, Callable, TypeVar
 
 from aiohttp import web
 
-from .._host import aws_consent
 from .. import shares as shares_mod
 from .. import storage as storage_mod
 from .common import (
@@ -38,8 +37,9 @@ from .common import (
     logger,
 )
 from .drive import _require_drive
-from .._host import body_int
 from .._host import AWSError
+from ..aws_values import SERVICE_S3
+from ..body_numbers import body_int
 
 #: Drive buckets whose TLS-only policy this process has already tried to confirm.
 #: Drives created before the policy existed get it on their first upload here.
@@ -561,7 +561,7 @@ async def _drive_object_keys(request: web.Request, account: str) -> tuple[set[st
         await _audit("shares_list", request.path, "denied", error="account_unavailable")
         return None, "no working connection for this account"
     _account, profile, region = target
-    if await _consent(aws_consent.SERVICE_S3, profile, region) is not None:
+    if await _consent(SERVICE_S3, profile, region) is not None:
         return None, "S3 is not confirmed for the account in use"
     try:
         bucket = await _drive_bucket(account, profile, region)

@@ -71,7 +71,7 @@ GUARDS, in order, and why each exists:
 # This module is the AWS Control routes' registration table and their facade: every
 # name is reached as ``backend.routes.<name>``.
 # A read is served by the owner that binds the name, and a write -- ``monkeypatch.setattr``,
-# ``mock.patch`` -- reaches every owner holding it (:mod:`kiro_crew._facade_mirror`), so a
+# ``mock.patch`` -- reaches every owner holding it (:mod:`backend._facade_mirror`), so a
 # test patches this module and never an owner. Owners never import this module. New
 # work goes to the owner of its responsibility:
 #
@@ -94,8 +94,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from . import _host
-from ._host import _facade_mirror
+from . import _facade_mirror, _host
 from .routes_parts.accounts import (
     _handle_accounts,
     _handle_costs,
@@ -384,8 +383,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from ._host import UnknownJobKind  # noqa: F401
     from ._host import get_sdk as get_job_sdk  # noqa: F401
     from ._host import is_app_enabled  # noqa: F401
-    from ._host import body_int  # noqa: F401
+    from .body_numbers import body_int  # noqa: F401
     from ._host import AWSError  # noqa: F401
-    from ._host import LoopBoundLock  # noqa: F401
+    from .aws_values import PROFILE_RE  # noqa: F401
+    from .aws_values import SERVICE_COST_EXPLORER  # noqa: F401
+    from .aws_values import SERVICE_S3  # noqa: F401
+    from .loop_lock import LoopBoundLock  # noqa: F401
     from ._host import publish_denied_reason  # noqa: F401
     from ._host import sel  # noqa: F401

@@ -121,7 +121,7 @@ class TestFindDrive:
         # This defect has now been written twice: a raw `[:200]` slice cuts the
         # text FIRST, and a credential straddling the cut becomes a fragment that
         # matches no redactor pattern downstream -- so it travels into the
-        # response and the audit log looking harmless. _trimmed_stderr redacts
+        # response and the audit log looking harmless. trimmed_stderr redacts
         # first, which is the only order that works.
         name = "kirocrew-drive-0123456789ab"
         payload = json.dumps({"ResourceTagMappingList": [{"ResourceARN": f"arn:aws:s3:::{name}"}]})

@@ -16,6 +16,13 @@ from typing import Any, Optional
 
 from ._host import engine
 from ._host import AWSError, _checked, _harden_bucket
+from .aws_values import (
+    DEFAULT_REGION,
+    DENY_INSECURE_TRANSPORT_SID,
+    TAG_MANAGED,
+    deny_insecure_transport_statement,
+    trimmed_stderr,
+)
 
 #: The facade's own logger (one object across the storage family), so the facade's
 #: name check sees a single ``logger`` and log lines keep the facade's name.
@@ -57,7 +64,7 @@ def new_bucket_name() -> str:
 
 def searched_region(region: str) -> str:
     """The one region :func:`find_drive` searches when asked with ``region``."""
-    return region or engine.DEFAULT_REGION
+    return region or DEFAULT_REGION
 
 
 def no_drive_message(region: str) -> str:
@@ -96,7 +103,7 @@ def find_drive(profile: str, region: str, *, account: str) -> Optional[str]:
             "get-resources",
             "--tag-filters",
             f"Key={TAG_DRIVE},Values={DRIVE_ID}",
-            f"Key={engine.TAG_MANAGED},Values=true",
+            f"Key={TAG_MANAGED},Values=true",
             "--resource-type-filters",
             "s3:bucket",
             "--region",
@@ -203,14 +210,14 @@ def _assert_owned_by(bucket: str, profile: str, account: str) -> None:
     # Ambiguity is treated exactly like mismatch. A throttle or a network blip
     # leaves us unable to say which account this is, and proceeding to tag it
     # would turn "unknown" into "this is your drive".
-    # _trimmed_stderr, never a raw slice: it redacts BEFORE truncating. Cutting
+    # trimmed_stderr, never a raw slice: it redacts BEFORE truncating. Cutting
     # first can split a credential across the boundary, and a half-token matches
     # no redactor pattern downstream, so the fragment would travel into this
     # response and the audit log looking harmless.
     raise AWSError(
         f"bucket {bucket} could not be confirmed to belong to account {account}; "
         f"refusing to use it. If it was just created it is empty and untagged, is "
-        f"not a drive, and can be removed. ({engine._trimmed_stderr(err)})"
+        f"not a drive, and can be removed. ({trimmed_stderr(err)})"
     )
 
 
@@ -339,7 +346,7 @@ def _make_drive(bucket: str, profile: str, region: str, account: str, aws: Any) 
     _harden_bucket(
         bucket,
         profile,
-        f"TagSet=[{{Key={engine.TAG_MANAGED},Value=true}},"
+        f"TagSet=[{{Key={TAG_MANAGED},Value=true}},"
         f"{{Key={TAG_DRIVE},Value={DRIVE_ID}}}]",
     )
 
@@ -387,18 +394,18 @@ def ensure_tls_only_policy(bucket: str, profile: str, region: str, *, account: s
         policy = {}
     else:
         raise AWSError(
-            f"the bucket policy on {bucket} could not be read ({engine._trimmed_stderr(err)})"
+            f"the bucket policy on {bucket} could not be read ({trimmed_stderr(err)})"
         )
     statements = policy.get("Statement") or []
     if isinstance(statements, dict):
         statements = [statements]
-    wanted = engine.deny_insecure_transport_statement(bucket, _partition(region))
+    wanted = deny_insecure_transport_statement(bucket, _partition(region))
     if wanted in statements:
         return
     statements = [
         s
         for s in statements
-        if not (isinstance(s, dict) and s.get("Sid") == engine.DENY_INSECURE_TRANSPORT_SID)
+        if not (isinstance(s, dict) and s.get("Sid") == DENY_INSECURE_TRANSPORT_SID)
     ]
     statements.append(wanted)
     policy = {"Version": policy.get("Version") or "2012-10-17", **policy, "Statement": statements}

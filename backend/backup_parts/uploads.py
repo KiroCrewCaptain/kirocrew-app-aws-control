@@ -254,6 +254,7 @@ def _authorize_upload(
     from .._host import aws_consent
     from .._host import is_app_enabled
     from .._host import _checked
+    from ..aws_values import SERVICE_S3
 
     # Order matters: the network round-trip (STS) runs FIRST, and the cheap
     # local decisions (app enabled, consent) run LAST — so no seconds-long
@@ -286,9 +287,9 @@ def _authorize_upload(
     # ONE read of the grant: the profile+region check below and the account check
     # after it both judge this record, so they cannot disagree about which grant
     # is in force.
-    grant = aws_consent.read_grant(aws_consent.SERVICE_S3)
+    grant = aws_consent.read_grant(SERVICE_S3)
     granted, reason = aws_consent.is_granted(
-        aws_consent.SERVICE_S3, profile=profile, region=region, grant=grant
+        SERVICE_S3, profile=profile, region=region, grant=grant
     )
     if not granted:
         _refuse_upload(
@@ -566,6 +567,7 @@ def _authorize_recovery_read(profile: str, region: str, *, account: str) -> Opti
     from .._host import aws_consent
     from .._host import is_app_enabled
     from .._host import _checked
+    from ..aws_values import SERVICE_S3, credential_source
 
     try:
         out = _checked(
@@ -593,13 +595,13 @@ def _authorize_recovery_read(profile: str, region: str, *, account: str) -> Opti
     # and the account check against the new one, which turns a refusal into an allow.
     # One snapshot cannot disagree with itself. `_authorize_upload` reads the grant
     # once in the same way.
-    grant = aws_consent.read_grant(aws_consent.SERVICE_S3)
+    grant = aws_consent.read_grant(SERVICE_S3)
     if grant is None:
         return "S3 use is not confirmed, so no consent covers reading the recorded version"
     if grant.profile != profile or grant.region != region:
         return (
             "the S3 grant names "
-            f"{aws_consent.credential_source(grant.profile)} in region "
+            f"{credential_source(grant.profile)} in region "
             f"{grant.region or '(provider default)'}, which is not this call"
         )
     if not grant.account or grant.account != account:
