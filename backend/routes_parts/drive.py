@@ -30,10 +30,10 @@ from .common import (
     _consent,
     _drive_bucket,
     _forbidden,
+    _log_safe_error,
     _not_found,
     _publish_gate,
     _response_code,
-    _safe_error,
     _usage_cache,
     _valid_section,
     logger,
@@ -382,8 +382,9 @@ async def _handle_drive_preview(request: web.Request) -> web.Response:
         # transfer. Neither is an AWS failure and neither is the caller's
         # doing, so it is a coded 500 the dashboard can name -- not an
         # uncoded crash. The exception text stays out of the body: an OSError
-        # carries the staging path, which is gateway-internal.
-        logger.warning("drive preview staging failed: %s", _safe_error(exc))
+        # carries the staging path, which is gateway-internal. It is only logged,
+        # so a scrub that cannot run logs the placeholder instead of raising.
+        logger.warning("drive preview staging failed: %s", _log_safe_error(exc))
         return web.json_response(
             {"error": "the preview could not be staged locally", "code": "preview_staging_failed"},
             status=500,

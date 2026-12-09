@@ -29,7 +29,7 @@ from .._host import require_owner
 from .._host import AWSError
 from .._host import publish_denied_reason
 from .._host import sel
-from ..aws_values import SERVICE_S3
+from ..aws_values import SERVICE_S3, STDERR_WITHHELD
 from ..loop_lock import LoopBoundLock
 
 logger = logging.getLogger(__name__.rpartition(".routes_parts.")[0] + ".routes")
@@ -394,6 +394,23 @@ def _safe_error(exc: BaseException) -> str:
     from .._host import scrub_outbound
 
     return scrub_outbound(str(exc)).text
+
+
+def _log_safe_error(exc: BaseException) -> str:
+    """Error text fit for a log line: :func:`_safe_error`, never raising, never raw.
+
+    :func:`_safe_error` raises when the scrub's policy cannot be composed, which is
+    right for a response body and wrong for a line an ``except`` block only logs:
+    there the raise turns a failure the handler already answered into an uncoded
+    500. Any exception from the scrub answers the gateway's withheld placeholder
+    (:data:`~backend.aws_values.STDERR_WITHHELD`, the backup engine's
+    ``_redact_log_text`` wording) instead of the text, so the line still records
+    that something failed and the text that could not be scrubbed is never written.
+    """
+    try:
+        return _safe_error(exc)
+    except Exception:  # noqa: BLE001 - any failure withholds the text, never passes it
+        return STDERR_WITHHELD
 
 
 def _aws_failed(exc: AWSError) -> web.Response:

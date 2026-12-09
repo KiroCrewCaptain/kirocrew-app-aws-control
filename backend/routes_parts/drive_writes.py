@@ -28,11 +28,11 @@ from .common import (
     _ledger_corrupt,
     _locked_drive_sweep,
     _locked_drive_write,
+    _log_safe_error,
     _not_found,
     _publish_gate,
     _reauthorize_in_lock,
     _resolve_target,
-    _safe_error,
     _valid_section,
     logger,
 )
@@ -51,9 +51,11 @@ _T = TypeVar("_T")
 async def _confirm_tls_policy(bucket: str, profile: str, region: str, account: str) -> None:
     """Best effort, once per drive per process.
 
-    A failure is logged and never fails the upload that triggered it. It is not
-    retried until the gateway restarts, so a profile without the bucket-policy
-    permissions costs one denied call, not one per upload.
+    A failure is logged and never fails the upload that triggered it, whose put has
+    already succeeded: the line scrubs with :func:`_log_safe_error`, which writes the
+    placeholder when the scrub cannot run rather than raising past the success audit.
+    It is not retried until the gateway restarts, so a profile without the
+    bucket-policy permissions costs one denied call, not one per upload.
     """
     if bucket in _TLS_POLICY_CHECKED:
         return
@@ -67,7 +69,7 @@ async def _confirm_tls_policy(bucket: str, profile: str, region: str, account: s
             "aws-control: the TLS-only policy on drive %s was not confirmed (this "
             "needs s3:GetBucketPolicy and s3:PutBucketPolicy): %s",
             bucket,
-            _safe_error(exc),
+            _log_safe_error(exc),
         )
 
 
@@ -541,6 +543,12 @@ async def _drive_object_keys(request: web.Request, account: str) -> tuple[set[st
     cannot be read must not be able to say it. The same shape
     :func:`_reconciled_remote_slugs` uses for the Library.
 
+    The caller only LOGS the reason, so an AWS error's text is scrubbed with
+    :func:`_log_safe_error`: a scrub that cannot run writes the placeholder, and
+    the render keeps degrading to ``checked: false`` rather than turning into an
+    uncoded 500. The Library's reason is a response field, so it keeps the
+    refusing :func:`_safe_error`.
+
     No lock and no re-authorization, unlike that function, because this one
     WRITES NOTHING. It has no ledger critical section to close and no post-wait
     gap to re-check: the consent and identity resolved here are the ones the
@@ -566,7 +574,7 @@ async def _drive_object_keys(request: web.Request, account: str) -> tuple[set[st
     try:
         bucket = await _drive_bucket(account, profile, region)
     except AWSError as exc:
-        return None, _safe_error(exc)
+        return None, _log_safe_error(exc)
     if not bucket:
         return None, storage_mod.no_drive_message(region)
     try:
@@ -574,7 +582,7 @@ async def _drive_object_keys(request: web.Request, account: str) -> tuple[set[st
             storage_mod.list_object_keys, profile, region, bucket, account=account
         )
     except AWSError as exc:
-        return None, _safe_error(exc)
+        return None, _log_safe_error(exc)
     return keys, ""
 
 

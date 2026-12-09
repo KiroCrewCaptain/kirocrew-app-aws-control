@@ -344,6 +344,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _locked_drive_keys,
         _locked_drive_sweep,
         _locked_drive_write,
+        _log_safe_error,
         _not_found,
         _publish_gate,
         _reauthorize_in_lock,
@@ -388,6 +389,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from .aws_values import PROFILE_RE  # noqa: F401
     from .aws_values import SERVICE_COST_EXPLORER  # noqa: F401
     from .aws_values import SERVICE_S3  # noqa: F401
+    from .aws_values import STDERR_WITHHELD  # noqa: F401
     from .loop_lock import LoopBoundLock  # noqa: F401
     from ._host import publish_denied_reason  # noqa: F401
     from ._host import sel  # noqa: F401
