@@ -1411,7 +1411,9 @@ class TestRound3Hardening:
         handlers = _registered()
         created: list[str] = []
 
-        def create(profile, region, account):
+        # The test context carries the gateway's ``ctx.aws_cli``, which hardens the
+        # bucket itself, so the create is handed that seam and the ticket it issued.
+        def create(profile, region, account, *, aws=None, consent=None):
             created.append(profile)
             return f"kirocrew-drive-{len(created)}"
 

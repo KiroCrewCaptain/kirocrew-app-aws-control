@@ -877,6 +877,9 @@ class TestBootstrapReauthorizes:
             mock.patch.object(routes_mod, "_owner_refusal", AsyncMock(return_value=None)),
             mock.patch.object(routes_mod, "_account_target", AsyncMock(return_value=target)),
             mock.patch.object(routes_mod, "_consent", AsyncMock(return_value=None)),
+            # The test context carries the gateway's ``ctx.aws_cli``, so the create asks
+            # its consent check for the S3 ticket, which says yes here.
+            mock.patch("kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=True)),
             mock.patch.object(routes_mod, "_drive_bucket", AsyncMock(return_value="")),
             # A real bucket name, so a missing gate fails on the 403 contract
             # below rather than on an unserializable mock in the 200 body.
@@ -952,6 +955,9 @@ class TestBootstrapReauthorizes:
                 AsyncMock(return_value=(ACCOUNT, "prof-a", "us-west-2")),
             ),
             mock.patch.object(routes_mod, "_consent", side_effect=_consent_and_disable),
+            # The test context carries the gateway's ``ctx.aws_cli``, so the create asks
+            # its consent check for the S3 ticket, which says yes here.
+            mock.patch("kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=True)),
             mock.patch.object(routes_mod, "_drive_bucket", AsyncMock(return_value="")),
             mock.patch.object(routes_mod.storage_mod, "create_drive") as create,
             mock.patch.object(routes_mod, "_audit") as audit,
@@ -999,6 +1005,9 @@ class TestBootstrapReauthorizes:
             mock.patch.object(routes_mod, "_owner_refusal", AsyncMock(return_value=None)),
             mock.patch.object(routes_mod, "_account_target", AsyncMock(return_value=target)),
             mock.patch.object(routes_mod, "_consent", AsyncMock(return_value=None)),
+            # The test context carries the gateway's ``ctx.aws_cli``, so the create asks
+            # its consent check for the S3 ticket, which says yes here.
+            mock.patch("kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=True)),
             mock.patch.object(routes_mod, "_drive_bucket", AsyncMock(return_value="")),
             mock.patch.object(
                 routes_mod.storage_mod, "create_drive", return_value="kirocrew-drive-abc123def456"
