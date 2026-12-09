@@ -36,10 +36,10 @@ class ScheduledUploadWithheld(RuntimeError):
 
     Raised by the two re-checks in :func:`_authorize_upload` that only a
     ``CALLER_SCHEDULED`` run is subject to: the per-kind unattended grant does
-    not hold, or a scheduled transcript upload is blocked here
-    (redaction turned on mid-build). These are the owner's own settings deciding
-    the bytes may not leave — not a connection, credential, consent, or AWS
-    failure.
+    not hold, or a scheduled transcript upload is blocked here (this host
+    cannot build one). These are the owner's own settings, or the machine itself,
+    deciding the bytes may not leave — not a connection, credential, consent, or
+    AWS failure.
 
     It is a distinct type because the drive gate cannot otherwise tell the two
     apart: every refusal raises, and :func:`backup._run`'s scheduled handler
@@ -194,7 +194,7 @@ def _refuse_upload(
 
     ``withheld`` distinguishes a scheduled-only PRECONDITION the owner controls
     (the unattended grant is withdrawn, or scheduled transcripts are blocked
-    because redaction is on) from a genuine fault. Both still
+    on this host) from a genuine fault. Both still
     raise and both still audit, but a withheld refusal raises
     :class:`ScheduledUploadWithheld` so ``backup._run`` does not grow the nightly
     backoff for a run the owner chose to stop -- which matters most for the
@@ -345,13 +345,9 @@ def _authorize_upload(
             )
     # The same re-read, for the other precondition a scheduled transcript upload
     # stands on. The grant above answers "does the owner still want this sent";
-    # this answers "may a scheduled transcript archive be sent at all", and it can
-    # change during the build for the same reason the grant can: the operator acts
-    # while the archive is being written. Turning redaction ON mid-build is an
-    # ordinary thing to do, and the already-built archive is unredacted -- the
-    # sessions payload has no redaction seam, which is the whole reason the
-    # nightly is withheld when redaction is on. Without this the build starts
-    # under one answer and the PUT proceeds on it after it stopped being true.
+    # this answers "may a scheduled transcript archive be sent at all". Without it
+    # the build starts under one answer and the PUT proceeds on it after it stopped
+    # being true.
     #
     # Deliberately the same predicate the due-check reads rather than a second
     # spelling of it: a cause added there is then refused here too, with nobody

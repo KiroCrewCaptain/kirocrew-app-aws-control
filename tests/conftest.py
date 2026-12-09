@@ -13,6 +13,9 @@ The isolated host (data home, AWS config, git) is the repository's root
   models a gateway without one of them replaces it.
 * This app's seam providers are registered on the host's registry, as
   ``on_startup`` registers them.
+* The gateway's sessions export never reaches this machine's own kiro-cli session
+  folder or conversation store: they read as absent unless a test points them at its
+  own (``harness.session_trees``, ``harness.conversation_store``).
 * A gateway event loop runs on a thread of its own for the whole session, and is
   the loop ``on_startup`` would have bound, so a job thread's consent check
   (``_host.authorize_from_thread``) has a running loop to ask on, as in the gateway.
@@ -66,6 +69,29 @@ def bound_ctx(_isolated_home: Path, gateway_loop: asyncio.AbstractEventLoop):
     with host_data_granted(), mock.patch.object(_host, "_gateway_loop", gateway_loop):
         yield ctx
     _host.bind(previous)
+
+
+@pytest.fixture(autouse=True)
+def _no_kiro_cli_stores_of_this_machine(tmp_path: Path):
+    """kiro-cli's sessions folder and conversation store, as a host without kiro-cli has.
+
+    Both are found from the real home directory (``Path.home()``), which no test
+    isolates, so the gateway's sessions export would otherwise archive whatever the
+    machine running the suite holds. Yields the gateway's real store lookup, for a test
+    that runs it over store candidates of its own.
+    """
+    from kiro_crew.apps import host_export_conversations
+    from kiro_crew.config import paths
+
+    absent = tmp_path / "no-kiro-cli-sessions"
+    real_lookup = host_export_conversations.store_location
+    with (
+        mock.patch.object(paths, "kiro_sessions_dir", lambda: absent),
+        mock.patch.object(
+            host_export_conversations, "store_location", lambda: (None, "store_absent")
+        ),
+    ):
+        yield real_lookup
 
 
 @pytest.fixture(scope="session", autouse=True)

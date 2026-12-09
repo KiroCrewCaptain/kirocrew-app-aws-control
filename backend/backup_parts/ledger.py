@@ -18,17 +18,20 @@ from . import _FACADE_MODULE
 from .identity import _KIND_BY_SUBPATH, KIND_SUBPATHS, _key_segments
 from .state import (
     _RUN_CONVERSATIONS_RETAINED,
+    UPLOAD_LEFT_OUT_STATE_KEY,
     _account_state,
     _account_view,
     _clear_nightly_failure,
     _locked_state_update,
     _merge_unpersisted,
     _merge_uploads,
+    _record_left_out,
     _remember_unpersisted,
     _run_lock,
     _set_conversations_retained,
     _state_key,
     _StateUnreadable,
+    _unpersisted_left_out,
     _unpersisted_lock,
     _unpersisted_runs,
     _unpersisted_uploads,
@@ -151,6 +154,38 @@ def uploaded_versions(account: str) -> dict[str, str]:
     return versions
 
 
+def uploaded_left_out(account: str) -> dict[str, int]:
+    """Key -> how many entries the gateway's walk left out of that sessions archive.
+
+    A key is absent for an archive uploaded before the count existed, which the app's
+    own walk built with every regular file in it, so the sweep reads absence as a
+    complete archive (see :data:`UPLOAD_LEFT_OUT_STATE_KEY`). A value that is not a
+    non-negative integer is dropped, and so reads the same way.
+
+    Merges this process's held counts, as :func:`uploaded_versions` merges the held
+    versions: the sweep reads its candidates through that overlay, so an upload whose
+    state write failed must reach it with its count, or its archive would read as
+    complete. Held per key (:data:`_unpersisted_left_out`), never off the held run
+    records, because a later held run replaces the record while the version map keeps
+    the earlier archive a candidate.
+    """
+    stored = _account_view(account).get(UPLOAD_LEFT_OUT_STATE_KEY)
+    counts: dict[str, int] = {}
+    if isinstance(stored, dict):
+        counts = {
+            key: value
+            for key, value in stored.items()
+            if isinstance(key, str)
+            and isinstance(value, int)
+            and not isinstance(value, bool)
+            and value >= 0
+        }
+    path = _state_key()
+    with _unpersisted_lock:
+        counts.update(_unpersisted_left_out.get((path, account), {}))
+    return counts
+
+
 _run_process = uuid.uuid4().hex
 
 
@@ -174,6 +209,7 @@ def _record_run(
     conversations_skipped: str = "",
     layer_b_scope: str = "",
     conversations_retained: bool = False,
+    left_out: int | None = None,
 ) -> dict[str, Any]:
     # No ``_run_lock`` here, deliberately. Wrapping this call in it would hold it
     # while :func:`_state_lock` parks on the sidecar file lock, and
@@ -194,6 +230,7 @@ def _record_run(
         conversations_skipped=conversations_skipped,
         layer_b_scope=layer_b_scope,
         conversations_retained=conversations_retained,
+        left_out=left_out,
     )
     assert recorded is not None
     return recorded
@@ -214,6 +251,7 @@ def _record_run_locked(
     conversations_skipped: str = "",
     layer_b_scope: str = "",
     conversations_retained: bool = False,
+    left_out: int | None = None,
 ) -> Optional[dict[str, Any]]:
     global _run_sequence
     # Under ``_run_lock``, and under NOTHING else. The callers do not hold it, so this
@@ -291,6 +329,13 @@ def _record_run_locked(
     # to explain an absent `conversations/` root without a skip reason.
     if layer_b_scope:
         record["layer_b_scope"] = layer_b_scope
+    # How many entries the gateway's walk left out of this archive, 0 included, on every
+    # sessions run and on no snapshot run (``None``), so the snapshot's records keep
+    # their shape. Without it a session file the gateway could not carry (a chat image
+    # is not UTF-8 text) would leave the backup with nothing anywhere saying so. An
+    # upload also records it per archive, for the retention sweep (``mutate`` below).
+    if left_out is not None:
+        record["left_out"] = int(left_out)
     if conversations_retained:
         # Set HERE, before `_locked_state_update`, for the same reason `sequence` is
         # assigned out here: the update can abort BEFORE `mutate` ever runs -- the read
@@ -358,6 +403,8 @@ def _record_run_locked(
             # a map entry for an upload that never happened, and `uploaded_versions` is
             # what retention reads before it erases object versions.
             _merge_uploads(entry, {key: fingerprint}, {key: version} if version else None)
+            if left_out is not None:
+                _record_left_out(entry, key, int(left_out))
         # Keep the observed wall time, even on a coarse or backwards clock.
         # Local sequence, not timestamp precision, orders this process's runs.
         record["at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
@@ -537,6 +584,7 @@ def _record_skip(
     layer_b: bool | None = None,
     conversations_skipped: str = "",
     layer_b_scope: str = "",
+    left_out: int | None = None,
 ) -> Optional[dict[str, Any]]:
     """Record a run that sent nothing, carrying the baseline it matched.
 
@@ -547,13 +595,13 @@ def _record_skip(
     a busy loop. Everything else is copied from the matched run so the next comparison
     still has a key it can prove and a version retention can retire.
 
-    ``layer_b``, ``conversations_skipped`` and ``layer_b_scope`` are passed by the
-    CALLER from what it
-    just measured, not copied from ``baseline``, and that distinction is the point:
-    this function REPLACES the run slot outright, so a field it does not forward is
-    erased. Coverage facts are exactly the fields an operator reads to decide whether
-    an archive holds their conversations, and a skip that dropped them would let the
-    first ordinary unchanged run quietly restore an assertion of complete coverage
+    ``layer_b``, ``conversations_skipped``, ``layer_b_scope`` and ``left_out`` are passed
+    by the CALLER from what it just measured, not copied from ``baseline``, and that
+    distinction is the point: this function REPLACES the run slot outright, so a field
+    it does not forward is erased. Coverage facts are exactly the fields an operator
+    reads to decide whether an archive holds their conversations, and a skip that
+    dropped them would let the first ordinary unchanged run quietly restore an
+    assertion of complete coverage
     over a run that had reported a gap. The caller measures them on every run,
     including this one, so forwarding the CURRENT answer is also more correct than
     preserving the old one.
@@ -580,6 +628,7 @@ def _record_skip(
         layer_b=layer_b,
         conversations_skipped=conversations_skipped,
         layer_b_scope=layer_b_scope,
+        left_out=left_out,
     )
 
 

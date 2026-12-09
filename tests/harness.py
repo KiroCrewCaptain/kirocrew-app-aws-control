@@ -15,7 +15,8 @@ the host's real ``ctx.aws_profiles``, ``ctx.artifact_library`` and
 an install whose owner approved this manifest's ``permissions.hostData``, and
 :class:`FakeAwsCli` as ``ctx.aws_cli``, which checks every call by the gateway's own
 rules. :func:`gateway_snapshot` stands in for the snapshot engine the gateway's
-export runs.
+export runs; :func:`session_trees` and :func:`conversation_store` point the sessions
+export at a test's own session folders and conversation store.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ from typing import Any, Callable, Iterator, Sequence
 from unittest import mock
 
 from aiohttp import web
+
+from kiro_crew import history as _history
 
 APP_NAME = "aws-control"
 PREFIX = f"/api/apps/{APP_NAME}"
@@ -189,6 +192,39 @@ def gateway_snapshot(
         mock.patch.object(snapshot, "redacted_bundle_copy", _redaction),
     ):
         yield seen
+
+
+#: The data home's sessions folder, the one the gateway's sessions export archives.
+SESSIONS_DIR_NAME = _history.SESSIONS_DIR_NAME
+
+
+def session_trees(monkeypatch: Any, crew_home: Path, cli: Path) -> None:
+    """Point the gateway's sessions export at *crew_home*'s sessions folder and *cli*.
+
+    The built-in's suite patched the app's own ``data_home`` and ``kiro_sessions_dir``.
+    The walk is the gateway's now (``ctx.host_exports.sessions``), and it reads both
+    from ``kiro_crew.config.paths`` when it runs, so the same two functions are patched
+    there. The app's own folder does not move: the gateway derives ``ctx.data_dir``
+    from its config directory, not from ``data_home``. *crew_home* must exist, because
+    the gateway's masked staging root is cut under the data home.
+    """
+    from kiro_crew.config import paths
+
+    monkeypatch.setattr(paths, "data_home", lambda: Path(crew_home))
+    monkeypatch.setattr(paths, "kiro_sessions_dir", lambda: Path(cli))
+
+
+def conversation_store(monkeypatch: Any, db: Path | None, reason: str = "") -> None:
+    """Answer the gateway's kiro-cli store lookup with *db*, or with none and *reason*.
+
+    The built-in's suite patched the app's own ``_kiro_cli_conversation_db``; the lookup
+    is the gateway's now (``host_export_conversations.store_location``). An empty
+    *reason* with no store is the old suite's stub convenience; the real lookup names
+    why it found none.
+    """
+    from kiro_crew.apps import host_export_conversations
+
+    monkeypatch.setattr(host_export_conversations, "store_location", lambda: (db, reason))
 
 
 def exports_left(ctx: Any = None) -> list[str]:
@@ -512,13 +548,14 @@ def declared_host_data() -> frozenset[str]:
 def host_data_granted(refusal: str = "") -> Iterator[None]:
     """The owner approved this manifest's ``permissions.hostData`` and the app is on.
 
-    ``ctx.aws_profiles`` and ``ctx.artifact_library`` re-read that grant on every call
-    (``host_data_grants.grant_refusal``); a test home holds no install record, so this
+    ``ctx.aws_profiles``, ``ctx.artifact_library`` and ``ctx.host_exports`` re-read that
+    grant on every call (``host_data_grants.grant_refusal``); a test home holds no install
+    record, so this
     answers it as an approved, enabled install would: an entry ``app.json`` declares
     is admitted and any other is refused as undeclared. *refusal* refuses every entry
     with that reason instead (an approval withdrawn, the app switched off).
     """
-    from kiro_crew.apps import host_data_grants
+    from kiro_crew.apps import host_data_grants, host_exports_sdk
 
     declared = declared_host_data()
 
@@ -529,7 +566,12 @@ def host_data_granted(refusal: str = "") -> Iterator[None]:
             return host_data_grants.NOT_DECLARED
         return ""
 
-    with mock.patch.object(host_data_grants, "grant_refusal", _refusal):
+    # ``host_exports_sdk`` holds its own binding of the name: the sessions export re-reads
+    # the ``export.conversations`` grant through it.
+    with (
+        mock.patch.object(host_data_grants, "grant_refusal", _refusal),
+        mock.patch.object(host_exports_sdk, "grant_refusal", _refusal),
+    ):
         yield
 
 

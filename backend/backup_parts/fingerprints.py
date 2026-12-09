@@ -142,13 +142,14 @@ def _tree_fingerprint(
 
     * It cannot drift. A second walk would have to re-derive WHICH paths each kind
       packs -- knowledge that lives in the gateway's snapshot engine (its component
-      set) and in :func:`_add_tree` -- and the day the two disagreed, the manifest
-      would answer "unchanged" for a tree whose real content had moved. A backup that silently
-      stops backing up is a worse failure than a local rebuild.
-    * It sees redaction. The snapshot path uploads the gateway's redacted export
-      (``ctx.host_exports.snapshot``), so a change in what that pass removes changes
-      the bytes that LEAVE while the source tree is untouched. Taken over the payload,
-      this notices; taken over the source, it would not.
+      set) and in its sessions export (what it walks and what it leaves out) -- and
+      the day the two disagreed, the manifest would answer "unchanged" for a tree
+      whose real content had moved. A backup that silently stops backing up is a
+      worse failure than a local rebuild.
+    * It sees redaction. Both kinds upload the gateway's redacted export
+      (``ctx.host_exports.snapshot`` and ``.sessions``), so a change in what that pass
+      removes changes the bytes that LEAVE while the source tree is untouched. Taken
+      over the payload, this notices; taken over the source, it would not.
 
     ``mtime`` is deliberately NOT part of the digest even though a source manifest
     conventionally carries it. It is not needed -- a content change moves the content
@@ -161,8 +162,9 @@ def _tree_fingerprint(
     bundle's root directory is named ``kirocrew-snapshot-<stamp>``, so it changes every
     run and would defeat the comparison on its own; the bundle has exactly one root,
     which the gateway's redaction pass already depends on and enforces. The
-    sessions archive is the opposite case -- its roots are ``crew`` and ``cli``, which
-    are meaningful -- so its caller passes ``False`` and nothing is stripped. Each
+    sessions archive is the opposite case -- its roots are ``crew``, ``cli`` and
+    ``conversations``, which are meaningful -- so its caller passes ``False`` and
+    nothing is stripped. Each
     caller states what it knows about its own archive rather than this guessing from a
     name pattern.
 

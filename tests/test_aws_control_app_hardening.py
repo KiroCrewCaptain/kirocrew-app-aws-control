@@ -22,6 +22,7 @@ from aws_control_app_helpers import (  # noqa: F401 -- fixtures are used by name
     _registered,
     _request,
 )
+from aws_control_backup_helpers import back_up_sessions_folder
 
 from kiro_crew.deploy import engine as deploy_engine
 from kiro_crew import aws_consent
@@ -221,7 +222,7 @@ class TestRound16Hardening:
 class TestRound17Hardening:
     """Round-17 pins: no link following in backup/restore, whole-field egress."""
 
-    def test_archive_does_not_walk_a_symlinked_directory(self, tmp_path):
+    def test_archive_does_not_walk_a_symlinked_directory(self, tmp_path, monkeypatch):
         from backend import backup as _bk
 
         if not _bk._CAN_PIN_TRAVERSAL:
@@ -229,11 +230,8 @@ class TestRound17Hardening:
                 "descriptor-pinned traversal is unavailable here, so the backup"
                 " refuses by design -- TestRefusalWithoutPinnedTraversal covers that"
             )
-        import tarfile as _tarfile
-
-        from backend import backup
-
-        # A secret outside the tree, reachable only through a planted link.
+        # A secret outside the tree, reachable only through a planted link. The walk is
+        # the gateway's (``ctx.host_exports.sessions``); what is pinned is what leaves.
         outside = tmp_path / "outside"
         outside.mkdir()
         (outside / "credentials").write_text("secret", encoding="utf-8")
@@ -244,13 +242,10 @@ class TestRound17Hardening:
         (root / "escape").symlink_to(outside, target_is_directory=True)
         (root / "escape-file").symlink_to(outside / "credentials")
 
-        archive = tmp_path / "out.tar.gz"
-        with _tarfile.open(archive, "w:gz") as tar:
-            count = backup._add_tree(tar, root, "crew")
+        _, pushed = back_up_sessions_folder(monkeypatch, tmp_path)
 
-        with _tarfile.open(archive) as tar:
-            names = tar.getnames()
-        assert count == 1
+        names = sorted(pushed)
+        assert len(names) == 1
         assert names == ["crew/real.json"]
         assert not any("credentials" in n for n in names)
 
@@ -441,7 +436,7 @@ class TestRound19Hardening:
     """Round-19 pins: the archive streams from descriptors, and a download
     presign refuses a key that is not in the drive."""
 
-    def test_archive_streams_from_a_descriptor_not_a_reopened_path(self, tmp_path):
+    def test_archive_streams_from_a_descriptor_not_a_reopened_path(self, tmp_path, monkeypatch):
         from backend import backup as _bk
 
         if not _bk._CAN_PIN_TRAVERSAL:
@@ -450,11 +445,9 @@ class TestRound19Hardening:
                 " refuses by design -- TestRefusalWithoutPinnedTraversal covers that"
             )
         # `tar.add(path)` re-resolves the name it is handed, so a path that was
-        # checked and then reopened is a swap window. Nothing in the walk may
+        # checked and then reopened is a swap window. Nothing in the gateway's walk may
         # call it: everything after the single O_NOFOLLOW open comes off the fd.
         import tarfile as _tarfile
-
-        from backend import backup
 
         root = tmp_path / "sessions"
         root.mkdir()
@@ -463,21 +456,17 @@ class TestRound19Hardening:
         (root / "a.jsonl").write_bytes(b"line\n")
         (root / "b.json").write_bytes(b"{}")
 
-        archive = tmp_path / "out.tar.gz"
-        with _tarfile.open(archive, "w:gz") as tar:
-            with mock.patch.object(tar, "add", side_effect=AssertionError("reopened by name")):
-                count = backup._add_tree(tar, root, "crew")
+        with mock.patch.object(
+            _tarfile.TarFile, "add", side_effect=AssertionError("reopened by name")
+        ):
+            _, pushed = back_up_sessions_folder(monkeypatch, tmp_path)
 
-        assert count == 2
-        with _tarfile.open(archive) as tar:
-            names = sorted(tar.getnames())
-            assert names == ["crew/a.jsonl", "crew/b.json"]
-            # Content really came through the fd, not an empty header.
-            member = tar.extractfile("crew/a.jsonl")
-            assert member is not None
-            assert member.read() == b"line\n"
+        assert len(pushed) == 2
+        assert sorted(pushed) == ["crew/a.jsonl", "crew/b.json"]
+        # Content really came through the fd, not an empty header.
+        assert pushed["crew/a.jsonl"] == b"line\n"
 
-    def test_non_regular_entries_are_skipped_by_fstat(self, tmp_path):
+    def test_non_regular_entries_are_skipped_by_fstat(self, tmp_path, monkeypatch):
         from backend import backup as _bk
 
         if not _bk._CAN_PIN_TRAVERSAL:
@@ -490,27 +479,20 @@ class TestRound19Hardening:
         # hang. `os.open(fifo, O_RDONLY)` blocks until a writer appears, so
         # without O_NONBLOCK a single named pipe planted in an agent-writable
         # session directory wedges the backup thread forever and the fstat that
-        # would have rejected it never runs. This test hung before that flag.
+        # would have rejected it never runs.
         import os
-        import tarfile as _tarfile
 
         if not hasattr(os, "mkfifo"):
             pytest.skip("no FIFOs on this platform")
-
-        from backend import backup
 
         root = tmp_path / "sessions"
         root.mkdir()
         (root / "real.json").write_text("{}", encoding="utf-8")
         os.mkfifo(root / "pipe")  # noqa: S108 - test fixture, not a temp path
 
-        archive = tmp_path / "out.tar.gz"
-        with _tarfile.open(archive, "w:gz") as tar:
-            count = backup._add_tree(tar, root, "crew")
-        with _tarfile.open(archive) as tar:
-            names = tar.getnames()
-        assert count == 1
-        assert names == ["crew/real.json"]
+        _, pushed = back_up_sessions_folder(monkeypatch, tmp_path)
+        assert len(pushed) == 1
+        assert sorted(pushed) == ["crew/real.json"]
 
     def test_download_presign_refuses_a_missing_object(self):
         handlers = _registered()
@@ -720,7 +702,7 @@ class TestRound22Hardening:
 class TestRound23Junctions:
     """Round-23 pin: link checks are junction-aware, not islink-only."""
 
-    def test_root_link_is_refused_before_any_traversal(self, tmp_path):
+    def test_root_link_is_refused_before_any_traversal(self, tmp_path, monkeypatch):
         from backend import backup as _bk
 
         if not _bk._CAN_PIN_TRAVERSAL:
@@ -728,17 +710,24 @@ class TestRound23Junctions:
                 "descriptor-pinned traversal is unavailable here, so the backup"
                 " refuses by design -- TestRefusalWithoutPinnedTraversal covers that"
             )
-        import tarfile as _tarfile
+        # The root is tested with the junction-aware predicate, not islink alone: told
+        # the root is a junction, the gateway's walk archives nothing under it, so the
+        # run finds nothing to send and sends nothing.
+        from pathlib import Path
 
-        from backend import backup
+        from kiro_crew import platform_compat
 
         root = tmp_path / "sessions"
         root.mkdir()
         (root / "a.json").write_bytes(b"{}")
-        archive = tmp_path / "out.tar.gz"
-        with _tarfile.open(archive, "w:gz") as tar:
-            with mock.patch.object(backup, "is_link_or_junction", return_value=True):
-                assert backup._add_tree(tar, root, "crew") == 0
+        real = platform_compat.is_link_or_junction
+        monkeypatch.setattr(
+            platform_compat, "is_link_or_junction", lambda path: Path(path) == root or real(path)
+        )
+        pushed: dict[str, bytes] = {}
+        with pytest.raises(RuntimeError, match="no session files to archive"):
+            back_up_sessions_folder(monkeypatch, tmp_path, pushed)
+        assert pushed == {}
 
     def test_restore_uses_the_junction_aware_predicate(self, tmp_path, monkeypatch):
         from backend import backup
@@ -768,19 +757,20 @@ class TestRound23Junctions:
 class TestRound24Hardening:
     """Round-24 pins: descriptor-pinned ancestors, and redaction before trimming."""
 
-    def test_traversal_never_resolves_a_path_by_name(self, tmp_path):
+    def test_traversal_never_resolves_a_path_by_name(self, tmp_path, monkeypatch):
         # The ancestor-swap window exists only if a child is reached by
-        # re-resolving its path. On POSIX every open must go through dir_fd, so
-        # a bare os.open with a path argument is a regression: patch os.open to
-        # reject any call without dir_fd and the archive must still come out
-        # complete.
+        # re-resolving its path. On POSIX every open below the root must go through
+        # dir_fd, so a bare os.open of a path inside the tree is a regression: patch
+        # os.open, for the length of the gateway's walk, to reject any such call, and
+        # the archive must still come out complete.
         import os
-        import tarfile as _tarfile
+
+        from kiro_crew.apps import host_exports_sdk
 
         from backend import backup
 
         if not backup._CAN_PIN_TRAVERSAL:
-            pytest.skip("platform has no openat; the name-based fallback is covered above")
+            pytest.skip("platform has no openat; the sessions backup refuses there")
 
         root = tmp_path / "sessions"
         (root / "nested" / "deep").mkdir(parents=True)
@@ -790,30 +780,36 @@ class TestRound24Hardening:
 
         real_open = os.open
         root_path = str(root)
+        walked: list[str] = []
 
         def only_pinned_or_root(path, flags, *args, **kwargs):
             # The root itself is opened by path (there is no parent fd yet);
             # everything below it must be relative to a directory descriptor.
-            if kwargs.get("dir_fd") is None and str(path) != root_path:
+            under_root = str(path).startswith(root_path + os.sep)
+            if kwargs.get("dir_fd") is None and under_root:
                 raise AssertionError(f"resolved by name: {path}")
             return real_open(path, flags, *args, **kwargs)
 
-        archive = tmp_path / "out.tar.gz"
-        with _tarfile.open(archive, "w:gz") as tar:
-            with mock.patch.object(os, "open", side_effect=only_pinned_or_root):
-                count = backup._add_tree(tar, root, "crew")
+        real_walk = host_exports_sdk._add_tree
 
-        with _tarfile.open(archive) as tar:
-            names = sorted(tar.getnames())
-            assert tar.extractfile("crew/nested/deep/c.json").read() == b"ccc"  # type: ignore[union-attr]
-        assert count == 3
-        assert names == [
+        def walk(tar, tree, prefix, counts):
+            walked.append(prefix)
+            with mock.patch.object(os, "open", new=only_pinned_or_root):
+                return real_walk(tar, tree, prefix, counts)
+
+        monkeypatch.setattr(host_exports_sdk, "_add_tree", walk)
+        _, pushed = back_up_sessions_folder(monkeypatch, tmp_path)
+
+        assert walked == ["crew"]
+        assert pushed["crew/nested/deep/c.json"] == b"ccc"
+        assert len(pushed) == 3
+        assert sorted(pushed) == [
             "crew/a.json",
             "crew/nested/b.json",
             "crew/nested/deep/c.json",
         ]
 
-    def test_pinned_traversal_refuses_a_symlinked_subdirectory(self, tmp_path):
+    def test_pinned_traversal_refuses_a_symlinked_subdirectory(self, tmp_path, monkeypatch):
         from backend import backup as _bk
 
         if not _bk._CAN_PIN_TRAVERSAL:
@@ -821,10 +817,6 @@ class TestRound24Hardening:
                 "descriptor-pinned traversal is unavailable here, so the backup"
                 " refuses by design -- TestRefusalWithoutPinnedTraversal covers that"
             )
-        import tarfile as _tarfile
-
-        from backend import backup
-
         outside = tmp_path / "outside"
         outside.mkdir()
         (outside / "credentials").write_bytes(b"secret")
@@ -833,44 +825,35 @@ class TestRound24Hardening:
         (root / "real.json").write_bytes(b"{}")
         (root / "escape").symlink_to(outside, target_is_directory=True)
 
-        archive = tmp_path / "out.tar.gz"
-        with _tarfile.open(archive, "w:gz") as tar:
-            count = backup._add_tree(tar, root, "crew")
-        with _tarfile.open(archive) as tar:
-            names = tar.getnames()
-        assert count == 1
-        assert names == ["crew/real.json"]
+        _, pushed = back_up_sessions_folder(monkeypatch, tmp_path)
+        assert len(pushed) == 1
+        assert sorted(pushed) == ["crew/real.json"]
 
-    def test_depth_ceiling_prunes_instead_of_exhausting_descriptors(self, tmp_path):
-        import tarfile as _tarfile
+    def test_depth_ceiling_prunes_instead_of_exhausting_descriptors(self, tmp_path, monkeypatch):
+        from kiro_crew.apps import host_exports_sdk
 
         from backend import backup
 
-        # The ceiling is a property of the PINNED descent specifically: it holds
-        # one descriptor per level, so a pathological tree could exhaust the
-        # process's fd budget. The name-based fallback holds none and therefore
-        # needs no ceiling - adding one there would silently truncate a Windows
-        # backup for no safety reason.
+        # The ceiling is a property of the PINNED descent: it holds one descriptor per
+        # level, so a pathological tree could exhaust the process's fd budget. The
+        # descent is the gateway's, and so is its ceiling (``MAX_DEPTH``).
         if not backup._CAN_PIN_TRAVERSAL:
             pytest.skip("the depth ceiling guards the pinned descent's fd budget only")
         root = tmp_path / "sessions"
         deep = root
-        for i in range(backup._MAX_TREE_DEPTH + 3):
+        for i in range(host_exports_sdk.MAX_DEPTH + 3):
             deep = deep / f"d{i}"
         deep.mkdir(parents=True)
         (deep / "buried.json").write_bytes(b"{}")
         (root / "top.json").write_bytes(b"{}")
 
-        archive = tmp_path / "out.tar.gz"
-        with _tarfile.open(archive, "w:gz") as tar:
-            count = backup._add_tree(tar, root, "crew")
-        with _tarfile.open(archive) as tar:
-            names = tar.getnames()
+        _, pushed = back_up_sessions_folder(monkeypatch, tmp_path)
+        names = sorted(pushed)
         # The shallow file is archived; the one past the ceiling is pruned, and
-        # the call returns rather than running the process out of descriptors.
+        # the walk returns rather than running the process out of descriptors.
         assert "crew/top.json" in names
         assert not any("buried.json" in n for n in names)
-        assert count >= 1
+        assert len(names) >= 1
 
     def test_stderr_is_redacted_before_it_is_trimmed(self):
         # Trimming first can cut a credential in half, and a half token matches

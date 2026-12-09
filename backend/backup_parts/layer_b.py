@@ -1,7 +1,7 @@
 """The operator's Layer B grant for the sessions archive, its scope, and its audit.
 
-Layer B is the unredacted model context: the kiro-cli half of the sessions archive
-and the terminal conversation export. The grant, the scope marker recorded with it,
+Layer B is the model's own context: the kiro-cli half of the sessions archive and
+the terminal conversation export. The grant, the scope marker recorded with it,
 and the SEL events for both the write and each run's decision live here. The reads
 fail closed: a value this code does not understand never widens what leaves.
 """
@@ -50,20 +50,24 @@ SESSIONS_LAYER_B_SCOPE_WITH_CONVERSATIONS = "cli+conversations"
 
 
 #: The operator's standing permission for the sessions archive to carry Layer B --
-#: the byte-exact, unredacted kiro-cli context window (``<sid>.json`` +
-#: ``<sid>.jsonl`` under :func:`kiro_sessions_dir`), and the table-scoped export
-#: of the terminal's own conversation store (the ``conversations/`` root, see
-#: :func:`_export_cli_conversations`). Both are what a model actually held,
-#: unredacted, which is the property this permission prices, so one permission
-#: covers both and neither has a second path around it. Default OFF, so an archive
-#: carries the crew transcript half only unless the operator has chosen otherwise.
+#: the kiro-cli context window (``<sid>.json`` + ``<sid>.jsonl`` under kiro-cli's
+#: sessions folder), and the table-scoped export of the terminal's own conversation
+#: store (the ``conversations/`` root). Both are what a model actually held, which is
+#: the property this permission prices, so one permission covers both and neither has
+#: a second path around it. The gateway builds the archive
+#: (``ctx.host_exports.sessions``) and asks for each half only on this permission's
+#: answer. Default OFF, so an archive carries the crew transcript half only unless the
+#: operator has chosen otherwise.
 #:
 #: Why a gate here at all. Layer B is strictly more sensitive than the transcript
 #: it accompanies: the transcript is what was DISPLAYED, with display-time
-#: redaction applied, while Layer B is what the model actually held, unredacted.
-#: It also cannot be redacted on the way out -- the thinking blocks inside it
-#: carry a provider signature over their own content, so rewriting one invalidates
-#: the conversation -- which leaves exactly two choices, byte-exact or absent.
+#: redaction applied, while Layer B is what the model actually held. The gateway
+#: redacts it on the way out like every file it exports, but a credential pattern
+#: is not all a context window can hold, and the conversation tables record every
+#: interactive kiro-cli use on the host. The redaction also has a price here: the
+#: thinking blocks inside the context carry a provider signature over their own
+#: content, so a block the pass rewrites no longer verifies, and a session restored
+#: from it may not resume.
 #: ``dashboard.export_include_layer_b`` puts the same choice in the operator's
 #: hands for the file-export path, but this permission is deliberately NOT a
 #: ``config.json`` key like that one.
@@ -97,7 +101,7 @@ SESSIONS_LAYER_B_SCOPE_WITH_CONVERSATIONS = "cli+conversations"
 #: can write to a name"), so a co-writer can reach an archive here. Being wrong
 #: in the OFF direction costs a restore its full-fidelity resume until the
 #: operator flips one toggle, and the run record states that it happened. Being
-#: wrong in the ON direction puts unredacted context somewhere it cannot be
+#: wrong in the ON direction puts the model's context somewhere it cannot be
 #: recalled from. Only one of those is recoverable.
 #:
 #: An unreadable state file or a non-boolean value reads as OFF, for the reason
@@ -120,8 +124,8 @@ def sessions_layer_b_enabled(account: str) -> bool:
     both, so the second is named.
 
     One permission for both is the recorded decision, not an omission: the gate is
-    priced by the payload's sensitivity CLASS, and both are the byte-exact model
-    context window. The grant's SCOPE is what distinguishes them, and it is recorded
+    priced by the payload's sensitivity CLASS, and both are the model's own
+    context. The grant's SCOPE is what distinguishes them, and it is recorded
     on the grant itself -- see :data:`SESSIONS_LAYER_B_SCOPE_KEY` and
     :func:`layer_b_grant_covers_conversations`. A grant recorded before the
     conversation export was disclosed covers the ``cli`` half only.
@@ -286,7 +290,7 @@ def _audit_layer_b_decision(
 ) -> None:
     """Record which way the Layer B decision went, at the point it is made.
 
-    The permission decides whether unredacted model context leaves the machine,
+    The permission decides whether the model's own context leaves the machine,
     so an incident review asking "was Layer B in the archive that went out on
     Tuesday" needs an answer that does not depend on the run record still being
     on disk. Every other access decision in the engine reaches the SEL through

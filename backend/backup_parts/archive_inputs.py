@@ -1,35 +1,28 @@
-"""What both archive builders read from disk, each through a pinned descriptor.
+"""What both archive builders upload: the gateway's export, held through one descriptor.
 
 :func:`_gateway_export` asks the gateway for its redacted copy (``ctx.host_exports``), and
 :func:`_take_export` stages that copy where the gateway's AWS CLI may read an upload body,
 then proves the staged file holds the bytes the gateway wrote, through the descriptor
 :func:`_open_pinned_archive_fd` opens on it. That descriptor is also the proof the staged
-archive is a singly-named regular file of this process's own. :func:`_add_tree` adds one
-session tree under its archive root, the screened entry to ``traversal._add_pinned``; the
-link-screen baseline declares it as a site of this module.
+archive is a singly-named regular file of this process's own. :func:`_sessions_carried`
+reads what the staged sessions archive holds, for its run record.
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import os
 import re
 import stat
 import tarfile
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from . import _FACADE_MODULE
-from .fingerprints import _read_at
-from .traversal import (
-    _CAN_PIN_TRAVERSAL,
-    _NO_PINNING_REASON,
-    _O_DIRECTORY,
-    _O_NOFOLLOW,
-    _add_pinned,
-)
-from .._host import is_link_or_junction
+from .fingerprints import _OffsetReader, _read_at
+from .traversal import _O_DIRECTORY, _O_NOFOLLOW
 from .._host import open_file_no_reparse, stat_owned_by_current_user
 
 logger = logging.getLogger(_FACADE_MODULE)
@@ -52,6 +45,18 @@ _SHA256_RE = re.compile(r"[0-9a-f]{64}\Z")
 _REASON_RE = re.compile(r"[a-z_]{1,64}\Z")
 
 
+#: A refusal the run reports in its own words rather than as the gateway's code: the
+#: sessions export finding nothing to archive is what the run always said when both
+#: session trees and the conversation store gave it nothing.
+_REFUSAL_TEXT = {"nothing_to_export": "no session files to archive"}
+
+
+#: The sessions archive's roots: the gateway's transcripts, kiro-cli's own session files,
+#: and the conversation tables. Only the first is carried without the Layer B permission.
+_CLI_ROOT = "cli"
+_CONVERSATIONS_ROOT = "conversations"
+
+
 _COPY_CHUNK = 1024 * 1024
 
 
@@ -63,8 +68,9 @@ def _gateway_export(kind: str, **flags: bool) -> Any:
     Blocking and long, so it runs on the job's own thread. Fails closed: a context
     without the seam raises ``HostUnavailable``, and a refusal (the entry not declared
     or not approved, the app off, a snapshot that could not be built or redacted) is a
-    ``RuntimeError`` naming the gateway's code. Either way the gateway wrote nothing and
-    nothing is staged, so nothing can be sent.
+    ``RuntimeError`` naming the gateway's code, or saying in the run's own words that
+    there was nothing to archive. Either way the gateway wrote nothing and nothing is
+    staged, so nothing can be sent.
     """
     from .._host import host_exports
 
@@ -74,19 +80,32 @@ def _gateway_export(kind: str, **flags: bool) -> Any:
     except PermissionError as exc:
         reason = getattr(exc, "reason", "")
         code = reason if isinstance(reason, str) and _REASON_RE.match(reason) else "refused"
+        if code in _REFUSAL_TEXT:
+            raise RuntimeError(_REFUSAL_TEXT[code]) from exc
         raise RuntimeError(
             f"the gateway refused the {kind} export ({code}), so nothing was sent to AWS"
         ) from exc
 
 
-def _export_fields(kind: str, answer: Any) -> tuple[str, int, str]:
-    """``(name, size, sha256)`` from the gateway's answer, or ``ValueError``."""
+def _export_name(kind: str, answer: Any) -> str:
+    """The *kind* export's file name from the gateway's answer, or ``ValueError``.
+
+    Matched in full against the names the gateway makes, so only a name this call's
+    export can have is ever opened or removed.
+    """
     if not isinstance(answer, dict):
         raise ValueError("the gateway's export answer is not a record")
-    name, size, digest = answer.get("name"), answer.get("size"), answer.get("sha256")
+    name = answer.get("name")
     matched = _EXPORT_NAME_RE.match(name) if isinstance(name, str) else None
     if matched is None or matched["kind"] != kind:
         raise ValueError(f"the gateway's answer names no {kind} export")
+    return name
+
+
+def _export_fields(kind: str, answer: Any) -> tuple[str, int, str]:
+    """``(name, size, sha256)`` from the gateway's answer, or ``ValueError``."""
+    name = _export_name(kind, answer)
+    size, digest = answer.get("size"), answer.get("sha256")
     if not isinstance(size, int) or isinstance(size, bool) or size < 0:
         raise ValueError("the gateway's export answer carries no size")
     if not isinstance(digest, str) or not _SHA256_RE.match(digest):
@@ -128,6 +147,10 @@ def _take_export(kind: str, answer: Any, staging: Path, dir_fd: int, staged_name
     with the descriptor closed, so no byte the gateway did not export can be uploaded.
     The staged file goes with *staging*.
 
+    The export is removed on every exit once ``exports`` is held, an answer whose size
+    or digest is malformed included. Only a name the gateway makes for this kind is
+    removed, and only through the descriptor on ``exports``.
+
     Both opens refuse a link at the final name in the open itself: relative to a
     no-follow descriptor on ``exports`` on a host with ``dir_fd``, and through the
     backend SDK's ``open_file_no_reparse`` without one (Windows). The Windows arm is
@@ -137,13 +160,30 @@ def _take_export(kind: str, answer: Any, staging: Path, dir_fd: int, staged_name
     """
     from .._host import app_data_dir
 
-    name, size, digest = _export_fields(kind, answer)
+    # Only the name is needed to remove the export, so it is checked first: an answer
+    # that names this kind's export but carries a bad size or digest still has its file
+    # removed below, while a name the gateway does not make is never opened or removed.
+    name = _export_name(kind, answer)
     exports = app_data_dir() / _EXPORTS_DIR
     read_flags = os.O_RDONLY | _O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
     write_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | getattr(os, "O_BINARY", 0)
     pinned = os.open in os.supports_dir_fd
-    exports_fd = os.open(str(exports), os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW) if pinned else -1
     try:
+        exports_fd = (
+            os.open(str(exports), os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW) if pinned else -1
+        )
+    except OSError:
+        # No descriptor on `exports` means no way to remove the export that does not
+        # resolve `exports` by name again, and following whatever stands there now is
+        # what the no-follow open refused. The export is left, and said so.
+        logger.warning(
+            "aws-control: this app's exports folder could not be opened, so the gateway's "
+            "%s export was left in it",
+            kind,
+        )
+        raise
+    try:
+        _, size, digest = _export_fields(kind, answer)
         if pinned:
             source = os.open(name, read_flags, dir_fd=exports_fd)
         else:
@@ -170,7 +210,7 @@ def _take_export(kind: str, answer: Any, staging: Path, dir_fd: int, staged_name
         except OSError:
             logger.warning(
                 "aws-control: the gateway's %s export could not be removed from this app's "
-                "exports folder after it was staged",
+                "exports folder",
                 kind,
             )
         if pinned:
@@ -188,20 +228,19 @@ def _take_export(kind: str, answer: Any, staging: Path, dir_fd: int, staged_name
 def _open_pinned_archive_fd(staging: Path, dir_fd: int, name: str) -> int:
     """Open an EXISTING ``name`` under *dir_fd* and prove it is a file of its own.
 
-    Both backup kinds stage their archive BY NAME in the pinned staging directory --
-    :func:`_take_export` copies the gateway's snapshot export there, and the sessions
-    path writes its tar there -- so the earliest a run can take hold of the file is
-    after it exists. The checks (``O_NOFOLLOW`` + ``S_ISREG`` + ``st_nlink == 1`` +
-    owner) are taken here so the fingerprints and the upload share one already-proven
-    descriptor.
+    Both backup kinds stage their archive BY NAME in the pinned staging directory
+    (:func:`_take_export` copies the gateway's export there), so the earliest a run can
+    take hold of the file is after it exists. The checks (``O_NOFOLLOW`` + ``S_ISREG`` +
+    ``st_nlink == 1`` + owner) are taken here so the fingerprints and the upload share
+    one already-proven descriptor.
 
     *staging* is the directory the descriptor pins, consulted only where ``os.open``
     cannot take a ``dir_fd`` -- which on a real host means Windows. There the name is
     opened through the backend SDK's ``open_file_no_reparse``, which refuses a reparse
     point at the name in the open itself, and the pinned directory handle holds the path
     in place (a pinned directory can be neither renamed nor deleted). No real host
-    reaches that arm: the gateway refuses the snapshot export on Windows and the
-    sessions archive refuses there too, so no archive is staged there.
+    reaches that arm: the gateway refuses both exports on Windows, so no archive is
+    staged there.
 
     Raises ``OSError`` when the name is a symlink (``O_NOFOLLOW``) and
     ``ValueError`` when the descriptor is not a singly-named regular file owned by
@@ -231,42 +270,49 @@ def _open_pinned_archive_fd(staging: Path, dir_fd: int, name: str) -> int:
     return fd
 
 
-def _add_tree(tar: tarfile.TarFile, root: Path, arc_prefix: str) -> int:
-    """Add a directory tree to ``tar``, following no filesystem link.
+class _SessionsCarried(NamedTuple):
+    """What a staged sessions archive carries, as its run record states it."""
 
-    The session directories are agent-writable, so a link planted inside them
-    must not become a read of whatever it points at, and an ancestor swapped
-    mid-traversal must not redirect a read either.
+    #: kiro-cli session files under ``cli/``: Layer B's transcript half.
+    cli_files: int
+    #: Members under ``conversations/``: the conversation tables and their manifest.
+    conversation_members: int
+    #: Why the gateway carried no conversation tables when they were asked for, or ``""``.
+    conversations_skipped: str
+    #: Entries the gateway's walk left out of the archive, as it counted them: a link, a
+    #: hard link, a FIFO, a file over its size limit or not UTF-8 text (a chat image
+    #: among them), a name its redactor would change, a folder it could not open or that
+    #: sits too deep.
+    left_out: int
 
-    The descent is descriptor-pinned end to end (:func:`_add_pinned`): each level
-    is a held descriptor, every child is opened relative to it, and the bytes are
-    streamed from that same descriptor. No path is ever resolved twice, so there
-    is no check-then-open window at any level.
 
-    There is deliberately NO name-based fallback. A platform without ``openat``
-    (``dir_fd``) and an fd-accepting ``os.scandir`` cannot make the check and the
-    open one operation, so a name-based walk of these directories leaves a swap
-    race open: a validated directory replaced by a junction to ``~/.aws`` between
-    the check and the descent gets archived, and this archive is then uploaded
-    unattended. Hardening narrows that window but nothing on such a platform
-    closes it. Losing the backup there is a missing convenience; uploading
-    credentials is not recoverable, so this refuses instead -- see
-    :func:`run_sessions_backup`, which states the refusal before any work starts.
+def _sessions_carried(answer: Any, fd: int) -> _SessionsCarried:
+    """What the staged sessions archive behind *fd* carries; ``ValueError`` if unreadable.
 
-    Returns the number of files added.
+    The record says what the archive HOLDS, read from the descriptor the upload reads,
+    never what was asked for: a permitted run whose kiro-cli folder is empty carries no
+    ``cli`` root, and filing it as carrying Layer B would send a restore looking for a
+    fidelity the object does not hold. A run record is written once, so nothing would
+    correct it. The gateway answers why it left the conversation tables out, and that
+    reason is repeated only in the form the gateway codes one. It answers how many
+    entries its walk left out too (``leftOut``), and that count must be a non-negative
+    integer: a run that cannot say how much it left out does not upload.
     """
-    if not _CAN_PIN_TRAVERSAL:
-        # Defense in depth: run_sessions_backup refuses earlier and with a better
-        # message. This is here so a future caller cannot reintroduce a
-        # name-based walk of these directories by accident.
-        raise RuntimeError(_NO_PINNING_REASON)
-    if not root.is_dir() or is_link_or_junction(root):
-        return 0
+    skipped = answer.get("conversationsSkipped") if isinstance(answer, dict) else None
+    if not isinstance(skipped, str) or (skipped and not _REASON_RE.match(skipped)):
+        raise ValueError("the gateway's sessions answer carries no conversation outcome")
+    left_out = answer.get("leftOut")
+    if not isinstance(left_out, int) or isinstance(left_out, bool) or left_out < 0:
+        raise ValueError("the gateway's sessions answer carries no left-out count")
+    roots: dict[str, int] = {}
     try:
-        root_fd = os.open(str(root), os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW)
-    except OSError:
-        return 0
-    try:
-        return _add_pinned(tar, root_fd, arc_prefix, depth=0)
-    finally:
-        os.close(root_fd)
+        with io.BufferedReader(_OffsetReader(fd)) as raw:
+            with tarfile.open(fileobj=raw, mode="r:gz") as tar:
+                for member in tar:
+                    root = member.name.partition("/")[0]
+                    roots[root] = roots.get(root, 0) + 1
+    except (tarfile.TarError, OSError) as exc:
+        raise ValueError("the staged sessions archive cannot be read") from exc
+    return _SessionsCarried(
+        roots.get(_CLI_ROOT, 0), roots.get(_CONVERSATIONS_ROOT, 0), skipped, left_out
+    )

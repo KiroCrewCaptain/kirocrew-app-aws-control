@@ -15,10 +15,15 @@ from unittest import mock
 from aws_control_backup_helpers import (
     _SCOPED,
     ACCOUNT,
+    CONVERSATIONS_DB_ARCNAME,
+    CONVERSATIONS_MANIFEST_ARCNAME,
     _SessionsArchiveLayerBGateHarness,
 )
+from harness import SESSIONS_DIR_NAME, conversation_store, session_trees
 
 from backend import backup
+from kiro_crew import identity_stores
+from kiro_crew.apps import host_export_conversations
 from kiro_crew.config import loader
 
 # Layer B in the sessions archive -- the operator's standing permission
@@ -27,8 +32,8 @@ from kiro_crew.config import loader
 class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness):
     """The kiro-cli half rides only when the operator has permitted it.
 
-    Layer B is the byte-exact unredacted model context window, so the archive needs
-    the same operator opt-in as the file export. Mid-build changes are covered in
+    Layer B is the model's own context window, so the archive needs the same
+    operator opt-in as the file export. Mid-build changes are covered in
     ``test_aws_control_backup_layer_b_mid_build.py``.
     """
 
@@ -89,8 +94,8 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
     def test_withholding_also_withholds_the_conversation_export(self, tmp_path, monkeypatch):
         """A withheld run carries no `conversations/` root, store present or not.
 
-        The export holds what the model saw, unredacted: the same data class as
-        Layer B, and an uploaded object cannot be un-sent.
+        The export holds what the model saw: the same data class as Layer B, and an
+        uploaded object cannot be un-sent.
         """
         self._skip_without_pinning()
         self._both_halves(tmp_path, monkeypatch)
@@ -116,8 +121,8 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
                 "crew/t.jsonl",
                 "cli/abc.json",
                 "cli/abc.jsonl",
-                backup._CONVERSATIONS_DB_ARCNAME,
-                backup._CONVERSATIONS_MANIFEST_ARCNAME,
+                CONVERSATIONS_DB_ARCNAME,
+                CONVERSATIONS_MANIFEST_ARCNAME,
             ]
         )
         assert record["layer_b"] is True
@@ -131,20 +136,17 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         guard must count members, not rows. Both transcript halves are empty here.
         """
         self._skip_without_pinning()
-        crew = tmp_path / "crew_home" / backup.SESSIONS_DIR_NAME
+        crew = tmp_path / "crew_home" / SESSIONS_DIR_NAME
         crew.mkdir(parents=True)
         empty_cli = tmp_path / "cli_sessions"
         empty_cli.mkdir(parents=True)
-        monkeypatch.setattr(backup, "data_home", lambda: tmp_path / "crew_home")
-        monkeypatch.setattr(backup, "kiro_sessions_dir", lambda: empty_cli)
+        session_trees(monkeypatch, tmp_path / "crew_home", empty_cli)
         self._synthetic_store(tmp_path, monkeypatch, rows=0)
         self._store(tmp_path, True)
 
         record, names = self._run_capturing_names(monkeypatch)
 
-        assert names == sorted(
-            [backup._CONVERSATIONS_DB_ARCNAME, backup._CONVERSATIONS_MANIFEST_ARCNAME]
-        )
+        assert names == sorted([CONVERSATIONS_DB_ARCNAME, CONVERSATIONS_MANIFEST_ARCNAME])
         # The archive carries a conversations root, so the record must say so even
         # though no row and no cli file rode.
         assert record["layer_b"] is True
@@ -158,10 +160,7 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         self._skip_without_pinning()
         self._both_halves(tmp_path, monkeypatch)
         self._store(tmp_path, True)
-        monkeypatch.setattr(backup, "_store_relocated_outside_the_fence", lambda: False)
-        monkeypatch.setattr(
-            backup, "_kiro_cli_conversation_db", lambda: (None, "store_rejected_link")
-        )
+        conversation_store(monkeypatch, None, "store_rejected_link")
 
         with mock.patch.object(backup, "_prune_remote_archives") as prune:
             record, _ = self._run_capturing_names(monkeypatch)
@@ -178,8 +177,7 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         self._skip_without_pinning()
         self._both_halves(tmp_path, monkeypatch)
         self._store(tmp_path, True)
-        monkeypatch.setattr(backup, "_store_relocated_outside_the_fence", lambda: True)
-        monkeypatch.setattr(backup, "_kiro_cli_conversation_db", lambda: (None, ""))
+        conversation_store(monkeypatch, None, "store_relocated_outside_fence")
 
         with mock.patch.object(backup, "_prune_remote_archives") as prune:
             with mock.patch.object(backup, "_audit_retention") as audit:
@@ -216,7 +214,7 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
             backup.KIND_SESSIONS: stale
         }
         (tmp_path / "backup.json").write_text(json.dumps(doc), encoding="utf-8")
-        monkeypatch.setattr(backup, "_store_relocated_outside_the_fence", lambda: True)
+        conversation_store(monkeypatch, None, "store_relocated_outside_fence")
 
         with mock.patch.object(backup, "_prune_remote_archives") as prune:
             self._run_capturing_names(monkeypatch)
@@ -235,18 +233,17 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         believe the archive holds conversations it does not.
         """
         self._skip_without_pinning()
-        crew = tmp_path / "crew_home" / backup.SESSIONS_DIR_NAME
+        crew = tmp_path / "crew_home" / SESSIONS_DIR_NAME
         crew.mkdir(parents=True)
         (crew / "t.jsonl").write_bytes(b"transcript\n")
         cli = tmp_path / "cli_sessions"
         cli.mkdir(parents=True)
         (cli / "abc.json").write_bytes(b"{}\n")
-        monkeypatch.setattr(backup, "data_home", lambda: tmp_path / "crew_home")
-        monkeypatch.setattr(backup, "kiro_sessions_dir", lambda: cli)
+        session_trees(monkeypatch, tmp_path / "crew_home", cli)
         self._store(tmp_path, True)
-        # Stub the flag, not `XDG_DATA_HOME`: on macOS the env var never sets it.
-        monkeypatch.setattr(backup, "_store_relocated_outside_the_fence", lambda: True)
-        monkeypatch.setattr(backup, "_kiro_cli_conversation_db", lambda: (None, ""))
+        # Stub the gateway's answer, not `XDG_DATA_HOME`: on macOS the env var never
+        # sets it.
+        conversation_store(monkeypatch, None, "store_relocated_outside_fence")
 
         record, names = self._run_capturing_names(monkeypatch)
 
@@ -320,17 +317,17 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         nightly case, so a dropped field would claim full coverage over a gap.
         """
         self._skip_without_pinning()
-        crew = tmp_path / "crew_home" / backup.SESSIONS_DIR_NAME
+        crew = tmp_path / "crew_home" / SESSIONS_DIR_NAME
         crew.mkdir(parents=True)
         (crew / "t.jsonl").write_bytes(b"transcript\n")
         cli = tmp_path / "cli_sessions"
         cli.mkdir(parents=True)
         (cli / "abc.json").write_bytes(b"{}\n")
-        monkeypatch.setattr(backup, "data_home", lambda: tmp_path / "crew_home")
-        monkeypatch.setattr(backup, "kiro_sessions_dir", lambda: cli)
+        session_trees(monkeypatch, tmp_path / "crew_home", cli)
         self._store(tmp_path, True)
-        # Stub the flag, not `XDG_DATA_HOME`: on macOS the env var never sets it.
-        monkeypatch.setattr(backup, "_store_relocated_outside_the_fence", lambda: True)
+        # Stub the gateway's answer, not `XDG_DATA_HOME`: on macOS the env var never
+        # sets it.
+        conversation_store(monkeypatch, None, "store_relocated_outside_fence")
 
         first, second = self._run_twice_over_an_unchanged_tree(monkeypatch)
 
@@ -340,27 +337,37 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         assert second["layer_b"] is True
 
     def test_a_stale_store_at_the_fixed_anchor_does_not_mask_a_relocation(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, _no_kiro_cli_stores_of_this_machine
     ):
         """A leftover at the fixed anchor must not be exported once the env has moved.
 
         The relocation check must run BEFORE the fixed-candidate lookup. Here both a
-        readable store at the fixed anchor and an active relocation exist.
+        readable store at the fixed anchor and an active relocation exist, and the
+        gateway's own lookup decides.
         """
         self._skip_without_pinning()
-        crew = tmp_path / "crew_home" / backup.SESSIONS_DIR_NAME
+        crew = tmp_path / "crew_home" / SESSIONS_DIR_NAME
         crew.mkdir(parents=True)
         (crew / "t.jsonl").write_bytes(b"transcript\n")
         cli = tmp_path / "cli_sessions"
         cli.mkdir(parents=True)
-        monkeypatch.setattr(backup, "data_home", lambda: tmp_path / "crew_home")
-        monkeypatch.setattr(backup, "kiro_sessions_dir", lambda: cli)
+        session_trees(monkeypatch, tmp_path / "crew_home", cli)
         # A perfectly readable store at the fixed anchor -- the stale leftover.
-        self._synthetic_store(tmp_path, monkeypatch, rows=5)
+        stale = self._synthetic_store(tmp_path, monkeypatch, rows=5)
         self._store(tmp_path, True)
-        # And an active relocation. Stub the flag, not `XDG_DATA_HOME`: on macOS the
-        # env var never sets it.
-        monkeypatch.setattr(backup, "_store_relocated_outside_the_fence", lambda: True)
+        # And an active relocation, through the gateway's real lookup: the fixed,
+        # home-anchored candidate is the stale store, and the one the environment names
+        # is elsewhere. Stub the candidates, not `XDG_DATA_HOME`: on macOS the env var
+        # never moves them.
+        relocated = tmp_path / "relocated" / "data.sqlite3"
+
+        def candidates(platform, home, env):
+            return [stale] if not env else [relocated]
+
+        monkeypatch.setattr(identity_stores, "state_db_candidates", candidates)
+        monkeypatch.setattr(
+            host_export_conversations, "store_location", _no_kiro_cli_stores_of_this_machine
+        )
 
         record, names = self._run_capturing_names(monkeypatch)
 
@@ -379,7 +386,7 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         # Not a SQLite file at all, so the read raises inside the export.
         junk = tmp_path / "data.sqlite3"
         junk.write_bytes(b"this is not a database\n")
-        monkeypatch.setattr(backup, "_kiro_cli_conversation_db", lambda: (junk, ""))
+        conversation_store(monkeypatch, junk)
 
         record, names = self._run_capturing_names(monkeypatch)
 
@@ -399,7 +406,7 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         self._store(tmp_path, True)
         junk = tmp_path / "data.sqlite3"
         junk.write_bytes(b"not a database\n")
-        monkeypatch.setattr(backup, "_kiro_cli_conversation_db", lambda: (junk, ""))
+        conversation_store(monkeypatch, junk)
 
         with mock.patch.object(backup, "_prune_remote_archives") as prune:
             record, _ = self._run_capturing_names(monkeypatch)
@@ -416,8 +423,9 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         self._skip_without_pinning()
         self._both_halves(tmp_path, monkeypatch)
         self._store(tmp_path, True)
-        # Stub the flag, not `XDG_DATA_HOME`: on macOS the env var never sets it.
-        monkeypatch.setattr(backup, "_store_relocated_outside_the_fence", lambda: True)
+        # Stub the gateway's answer, not `XDG_DATA_HOME`: on macOS the env var never
+        # sets it.
+        conversation_store(monkeypatch, None, "store_relocated_outside_fence")
 
         with mock.patch.object(backup, "_prune_remote_archives") as prune:
             record, _ = self._run_capturing_names(monkeypatch)
@@ -428,8 +436,9 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
     def test_a_discovery_failure_reports_and_does_not_fail_the_backup(self, tmp_path, monkeypatch):
         """An exception resolving the store reports a skip; the archive still uploads.
 
-        Discovery reaches `Path.home()`, which can raise. Retention is suppressed too,
-        since an earlier archive may hold conversations this one does not.
+        Discovery reaches `Path.home()`, which can raise; the gateway's lookup raising
+        is answered as a skip. Retention is suppressed too, since an earlier archive may
+        hold conversations this one does not.
         """
         self._skip_without_pinning()
         self._both_halves(tmp_path, monkeypatch)
@@ -438,7 +447,7 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         def _boom():
             raise RuntimeError("home directory cannot be determined")
 
-        monkeypatch.setattr(backup, "_store_relocated_outside_the_fence", _boom)
+        monkeypatch.setattr(host_export_conversations, "store_location", _boom)
 
         with mock.patch.object(backup, "_prune_remote_archives") as prune:
             record, names = self._run_capturing_names(monkeypatch)
@@ -700,14 +709,13 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         `_record_skip` REPLACES the run slot, so a field it does not forward is gone.
         """
         self._skip_without_pinning()
-        crew = tmp_path / "crew_home" / backup.SESSIONS_DIR_NAME
+        crew = tmp_path / "crew_home" / SESSIONS_DIR_NAME
         crew.mkdir(parents=True)
         (crew / "t.jsonl").write_bytes(b"transcript\n")
         cli = tmp_path / "cli_sessions"
         cli.mkdir(parents=True)
         (cli / "abc.json").write_bytes(b"{}\n")
-        monkeypatch.setattr(backup, "data_home", lambda: tmp_path / "crew_home")
-        monkeypatch.setattr(backup, "kiro_sessions_dir", lambda: cli)
+        session_trees(monkeypatch, tmp_path / "crew_home", cli)
         self._store(tmp_path, True, scope=None)
 
         first, second = self._run_twice_over_an_unchanged_tree(monkeypatch)
@@ -783,14 +791,13 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
         """No store anywhere suppresses the sweep, because an earlier archive may hold.
 
         A store wiped, dropped by a reinstall or on an unmounted volume was present when
-        the earlier archive was written. The resolver's own absence report is pinned in
-        test_aws_control_backup_conversations.py, since this class stubs it.
+        the earlier archive was written. The gateway lookup's own absence report is
+        pinned in test_aws_control_backup_conversations.py, since this class stubs it.
         """
         self._skip_without_pinning()
         self._both_halves(tmp_path, monkeypatch)
         self._store(tmp_path, True)
-        monkeypatch.setattr(backup, "_store_relocated_outside_the_fence", lambda: False)
-        monkeypatch.setattr(backup, "_kiro_cli_conversation_db", lambda: (None, "store_absent"))
+        conversation_store(monkeypatch, None, "store_absent")
 
         with mock.patch.object(backup, "_prune_remote_archives") as prune:
             record, _ = self._run_capturing_names(monkeypatch)
@@ -801,24 +808,23 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
     def test_conversation_rows_alone_are_recorded_as_layer_b(self, tmp_path, monkeypatch):
         """An empty kiro-cli directory still records Layer B when rows rode.
 
-        The record describes the ARCHIVE: `conversations/` rows are unredacted context
-        even with no `cli/` member.
+        The record describes the ARCHIVE: `conversations/` rows are the model's
+        context even with no `cli/` member.
         """
         self._skip_without_pinning()
-        crew = tmp_path / "crew_home" / backup.SESSIONS_DIR_NAME
+        crew = tmp_path / "crew_home" / SESSIONS_DIR_NAME
         crew.mkdir(parents=True)
         (crew / "t.jsonl").write_bytes(b"transcript\n")
         empty_cli = tmp_path / "cli_sessions"
         empty_cli.mkdir(parents=True)
-        monkeypatch.setattr(backup, "data_home", lambda: tmp_path / "crew_home")
-        monkeypatch.setattr(backup, "kiro_sessions_dir", lambda: empty_cli)
+        session_trees(monkeypatch, tmp_path / "crew_home", empty_cli)
         self._synthetic_store(tmp_path, monkeypatch)
         self._store(tmp_path, True)
 
         record, names = self._run_capturing_names(monkeypatch)
 
         assert not [n for n in names if n.startswith("cli/")]
-        assert backup._CONVERSATIONS_DB_ARCNAME in names
+        assert CONVERSATIONS_DB_ARCNAME in names
         assert record["layer_b"] is True
 
     # -- the permission is NOT reachable from agent-writable config ---------
@@ -853,7 +859,7 @@ class TestSessionsArchiveLayerBGatePermission(_SessionsArchiveLayerBGateHarness)
 
         A downloaded file can be handed to another person; this archive lands in a
         bucket the operator owns. Sharing one answer would mean an operator who
-        enabled the file export silently enabled unredacted context into their
+        enabled the file export silently enabled the model's context into their
         bucket as well.
         """
         self._skip_without_pinning()

@@ -498,7 +498,7 @@ class TestBackupEndpoints:
     def test_the_status_payload_says_when_this_account_is_not_the_scheduled_one(self):
         # The nightly loop runs only for the default account, so a grant on another
         # account is authorized and unreachable; the payload must say so. The host is
-        # pinned supported and the redaction gap cleared, since both outrank the account.
+        # pinned supported, since that outranks the account.
         handlers = _registered()
         p1, p2, p3 = _enabled_owner_env()
         req = _request("GET", f"/backup/{ACCOUNT}", match_info={"account": ACCOUNT})
@@ -507,9 +507,6 @@ class TestBackupEndpoints:
             p2,
             p3,
             mock.patch.object(routes_mod.backup_mod, "_CAN_PIN_TRAVERSAL", True),
-            mock.patch.object(
-                routes_mod.backup_mod, "_unattended_sessions_redaction_gap", return_value=None
-            ),
             mock.patch.object(routes_mod.backup_mod, "nightly_enabled", return_value=False),
             mock.patch.object(routes_mod.backup_mod, "nightly_sessions_enabled", return_value=True),
             mock.patch.object(routes_mod.backup_mod, "last_runs", return_value={}),
@@ -543,9 +540,6 @@ class TestBackupEndpoints:
             p2,
             p3,
             mock.patch.object(routes_mod.backup_mod, "_CAN_PIN_TRAVERSAL", True),
-            mock.patch.object(
-                routes_mod.backup_mod, "_unattended_sessions_redaction_gap", return_value=None
-            ),
             mock.patch.object(routes_mod.backup_mod, "nightly_enabled", return_value=False),
             mock.patch.object(routes_mod.backup_mod, "nightly_sessions_enabled", return_value=True),
             mock.patch.object(routes_mod.backup_mod, "last_runs", return_value={}),
@@ -595,7 +589,7 @@ class TestBackupEndpoints:
     def test_the_scheduled_account_gets_no_snapshot_account_notice(self):
         # The other direction, so the snapshot notice cannot be one that renders
         # always: on the account the loop runs for, the field is EMPTY. The
-        # snapshot kind has no host or redaction block, so the default account
+        # snapshot kind has no host block, so the default account
         # with the grant on is the clean case.
         handlers = _registered()
         p1, p2, p3 = _enabled_owner_env()

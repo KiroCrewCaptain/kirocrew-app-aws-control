@@ -1,12 +1,11 @@
 """The one redaction sequence for text the backup engine publishes, renders or logs.
 
 A label this install publishes to the drive, a label read back from another install,
-a recorded nightly failure message the status route serves, and a conversation row
-the sessions archive exports all pass through :func:`_redact_egress`. There is one
-copy, because a second copy of the sequence is how one caller gains a redactor the
-other never gets. A log line or audit field the retention sweep writes from an
-exception passes through :func:`_redact_log_text`, the same sequence with a
-placeholder in place of a raise.
+and a recorded nightly failure message the status route serves all pass through
+:func:`_redact_egress`. There is one copy, because a second copy of the sequence is how
+one caller gains a redactor the other never gets. A log line or audit field the
+retention sweep writes from an exception passes through :func:`_redact_log_text`, the
+same sequence with a placeholder in place of a raise.
 """
 
 from __future__ import annotations
@@ -31,22 +30,19 @@ LOG_WITHHELD_PLACEHOLDER = "<withheld: redaction unavailable>"
 def _redact_egress(text: str) -> str:
     """The gateway's outbound scrub, in one place, for everything the backup engine ships.
 
-    Both callers need the same SEQUENCE and nothing else in common:
+    Its callers need the same SEQUENCE and nothing else in common:
     :func:`sanitize_label` wraps it in a printable filter and a length bound, and
-    :func:`_redacted_row` applies it per text column of the conversation export.
-    Keeping the sequence here is the point -- :func:`sanitize_label`'s own note says a
-    second copy of it is how one copy gains a redactor the other never gets, and an
-    export that missed a redactor the labels have would ship the thing it was added
-    for.
+    :func:`_redact_log_text` in a placeholder for a raise. Keeping the sequence here is
+    the point -- :func:`sanitize_label`'s own note says a second copy of it is how one
+    copy gains a redactor the other never gets.
 
     ``scrub_outbound`` is the backend SDK's one outbound pass: credential shapes, the
     credential values inside URLs and the links a reader would be shown as blocked,
-    through the gateway's ACTIVE policy, so an edition's extra patterns apply too. A
-    conversation needs all of it, because a model was shown a key and was asked to
-    POST somewhere. Only its ``text`` leaves. It raises when the policy cannot be
-    composed, and that raise is left to the caller: :func:`_redacted_row` turns it
-    into a refusal to ship the export, and :func:`sanitize_label` answers its
-    fallback. Never catch it here and return the input.
+    through the gateway's ACTIVE policy, so an edition's extra patterns apply too.
+    Only its ``text`` leaves. It raises when the policy cannot be composed, and that
+    raise is left to the caller: :func:`sanitize_label` answers its fallback, and
+    :func:`_redact_log_text` its placeholder. Never catch it here and return the
+    input.
     """
     from .._host import scrub_outbound
 

@@ -12,9 +12,11 @@ Two backup kinds, one push path:
 * **Sessions archive** (the "Sessions archive" row): one tarball of BOTH
   session halves — ``<data home>/sessions/`` (transcripts + rotated
   archives) and ``<kiro home>/sessions/cli/`` (the CLI replay logs) -- plus a
-  table-scoped export of the kiro-cli TERMINAL conversation store (see
-  "Terminal conversations" in ``backup_parts.conversations``), pushed to
-  ``backup/sessions/<install>/<stamp>.tar.gz``. Whole-set, not per-session:
+  table-scoped export of the kiro-cli TERMINAL conversation store, pushed to
+  ``backup/sessions/<install>/<stamp>.tar.gz``. The gateway builds it, redacting
+  every file and every conversation cell, and writes it into this app's ``exports``
+  folder (``ctx.host_exports.sessions``); the app never reads a session file itself.
+  Whole-set, not per-session:
   the "both halves move together" invariant is honoured by construction, and a
   run whose trees have not moved since the archive already in the drive uploads
   nothing at all -- see "Unchanged runs upload nothing" below. Splitting the set
@@ -68,15 +70,14 @@ path and its only patch surface. The responsibilities it composes live in
 * ``state`` -- ``backup.json``, its locks and lock order, the recovery overlay;
 * ``identity`` -- the install id and label, and the archive key namespace;
 * ``fingerprints`` -- body, tree and version-id proof;
-* ``traversal`` -- the descriptor-pinned walk and the platform capability;
+* ``traversal`` -- the platform capability the sessions archive needs;
 * ``ledger`` -- run records, and what this install uploaded;
 * ``layer_b`` -- the Layer B grant and its scope;
 * ``nightly`` -- the unattended grants, failure records, backoff and due-ness;
 * ``uploads`` -- the upload gate, the recovery-read gate and the skip proof;
 * ``catalog`` -- remote listings;
 * ``retention`` -- the opt-in sweep;
-* ``archive_inputs`` -- the pinned staged archive and the screened tree walk;
-* ``conversations`` -- the terminal conversation export;
+* ``archive_inputs`` -- the gateway's export, staged and pinned;
 * ``restore`` -- the staged restore and the recovery read behind it.
 
 What stays here is what those owners are composed INTO: both archive builders and
@@ -102,7 +103,6 @@ import json
 import logging
 import os
 import sys as _sys
-import tarfile
 import typing as _typing
 from pathlib import Path
 from types import ModuleType as _ModuleType
@@ -110,20 +110,8 @@ from typing import Any
 
 from . import accounts as accounts_mod
 from . import storage
-from .backup_parts.archive_inputs import (
-    _add_tree,
-    _gateway_export,
-    _open_pinned_archive_fd,
-    _take_export,
-)
+from .backup_parts.archive_inputs import _gateway_export, _sessions_carried, _take_export
 from .backup_parts.catalog import other_install_ids
-from .backup_parts.conversations import (
-    _ConversationExport,
-    _ConversationTooLarge,
-    _export_cli_conversations,
-    _RedactionFailed,
-    _ScratchExportUnsafe,
-)
 from .backup_parts.fingerprints import _body_fingerprint, _tree_fingerprint
 from .backup_parts.identity import (
     KIND_SESSIONS,
@@ -161,17 +149,8 @@ from .backup_parts.uploads import (
     _refuse_upload,
     _unchanged_baseline,
 )
-from ._host import data_home, kiro_sessions_dir
-from ._host import SESSIONS_DIR_NAME
 
 logger = logging.getLogger(__name__)
-
-
-# The conversation export's errors name this module as their home, so a traceback and
-# a logged error type read the same whichever module raises them.
-for _moved in (_ConversationTooLarge, _RedactionFailed, _ScratchExportUnsafe):
-    _moved.__module__ = __name__
-del _moved
 
 
 def _publish_label(
@@ -391,16 +370,20 @@ def run_snapshot_backup(
 def run_sessions_backup(
     account: str, profile: str, region: str, bucket: str, *, caller: str
 ) -> dict[str, Any]:
-    """Tar the session halves the operator permits, and push. Returns the run record.
+    """Archive the session halves the operator permits, and push. Returns the run record.
 
-    Refuses outright on a platform that cannot pin the traversal to descriptors.
-    The session directories are agent-writable and this archive is uploaded
-    unattended, so a name-based walk would trade an unrecoverable outcome
-    (credentials reached by a junction swapped in after the check) for a
-    convenience. See :func:`_add_tree`.
+    The gateway builds the archive (``ctx.host_exports.sessions``): it walks both
+    session trees through held directory descriptors, adds kiro-cli's conversation
+    tables table-scoped, redacts every file and every conversation cell, and writes
+    the finished archive into this app's ``exports`` folder. Refuses outright on a
+    platform that cannot pin that walk to descriptors, before anything is asked of the
+    gateway, which refuses there as well. The session directories are agent-writable
+    and this archive is uploaded unattended, so a name-based walk would trade an
+    unrecoverable outcome (credentials reached by a junction swapped in after the
+    check) for a convenience.
 
     The crew half (the display transcript) always rides. The kiro-cli half --
-    Layer B, the unredacted model context -- and the terminal's own conversation
+    Layer B, the model's own context -- and the terminal's own conversation
     export ride only on the operator's
     standing permission (:func:`sessions_layer_b_enabled`), and the run record
     says which way it went, so which layers an archive holds is readable from the
@@ -413,14 +396,12 @@ def run_sessions_backup(
     if not _CAN_PIN_TRAVERSAL:
         raise RuntimeError(_NO_PINNING_REASON)
     identity = install_identity()
-    crew_sessions = data_home() / SESSIONS_DIR_NAME
-    cli_sessions = kiro_sessions_dir()
-    # Read ONCE, before the archive is opened, so a write landing mid-build cannot
-    # make the tar carry Layer B under one half of the build and omit it under the
-    # other. The record is taken from what was actually added, not from this
-    # answer, so the two cannot disagree about what is inside the archive -- which
-    # is the reading a restore would otherwise trust. A withdrawal landing in that
-    # window is caught before the upload instead, by refusing -- see the recheck
+    # Read ONCE, before the archive is asked for, so the gateway builds the whole tar
+    # under one answer and cannot carry Layer B in one half of the build and omit it in
+    # the other. The record is taken from what the archive actually holds, not from
+    # this answer, so the two cannot disagree about what is inside the archive --
+    # which is the reading a restore would otherwise trust. A withdrawal landing in
+    # that window is caught before the upload instead, by refusing -- see the recheck
     # below, which adds no second answer for the record to disagree with.
     layer_b = sessions_layer_b_enabled(account)
     # Read beside the permission, so both describe the same moment. A grant recorded
@@ -436,13 +417,13 @@ def run_sessions_backup(
     name = f"sessions-{_stamp()}.tar.gz"
     # Stage into the private, owner-only directory the gateway cuts and PINS
     # (``ctx.aws_cli.staging``: under its masked staging root, with a pinned
-    # directory handle), build the tar there by name, and then take
-    # hold of it ONCE through ``_open_pinned_archive_fd``. From that point the
-    # entry-set digest, the size, the body digest and the AWS CLI's body all come
-    # from that one descriptor checked at the point it is taken (O_NOFOLLOW +
-    # S_ISREG + st_nlink == 1 + owner), so no step re-resolves the name. This is the
-    # same hold the snapshot path uses, and it works on every platform the backup
-    # runs on (Linux, macOS, the BSDs, Windows).
+    # directory handle), copy the gateway's export there, and take hold of the copy
+    # ONCE (``_take_export`` through ``_open_pinned_archive_fd``), proving it holds
+    # the bytes the gateway answered for. From that point the entry-set digest, the
+    # size, the body digest and the AWS CLI's body all come from that one descriptor
+    # checked at the point it is taken (O_NOFOLLOW + S_ISREG + st_nlink == 1 +
+    # owner), so no step re-resolves the name. This is the same hold the snapshot
+    # path uses.
     #
     # The inode pin fixes WHICH file the descriptor reaches; it does not hold the
     # file's CONTENT unrewritable in place against a same-UID writer for the whole
@@ -453,87 +434,81 @@ def run_sessions_backup(
     with aws_cli().staging("kc-backup-") as staged:
         tmp_dir, dir_fd = Path(staged.path), staged.dir_fd
         archive = tmp_dir / name
-        with tarfile.open(archive, "w:gz") as tar:
-            count = _add_tree(tar, crew_sessions, "crew")
-            # Counted separately because the RECORD below must describe the
-            # archive, not the permission. A permitted run whose kiro-cli
-            # directory is absent or empty -- an ordinary state on a fresh or
-            # CLI-idle install -- adds nothing, and the crew half alone keeps
-            # `count` past the guard, so recording the permission would file a
-            # crew-only archive as carrying Layer B. Nothing corrects that
-            # afterwards: a run record is written once, and a later run with real
-            # kiro-cli files records only itself. A restore reading it would go
-            # looking for a fidelity the object does not hold.
-            layer_b_files = _add_tree(tar, cli_sessions, "cli") if layer_b else 0
-            count += layer_b_files
-            # The kiro-cli terminal conversation store (the chat tables in
-            # `data.sqlite3`) is disjoint from both transcript halves above. It is
-            # exported table-scoped, never file-copied, because the same file holds
-            # live bearer tokens.
-            #
-            # It rides on the SAME permission as the `cli` tree, not on the crew
-            # half's terms, because it is the same data class: both carry what a
-            # model actually held, unredacted, while the crew transcript carries
-            # what was DISPLAYED with display-time redaction applied. An export
-            # that rode ungated would carry unredacted terminal context out of an
-            # install whose operator withheld exactly that, through a second path
-            # the permission does not watch -- and an object already in a bucket
-            # cannot be un-sent. It is also what puts the export behind the
-            # withdrawal recheck below, which keys off `layer_b`.
-            #
-            # Counted separately for the same reason as `layer_b_files`, and rows
-            # and members are kept apart because they disagree: a present-but-empty
-            # allowlisted table is carried so a restore sees the real schema, which
-            # is a `conversations/` root with zero rows. Folding that into the row
-            # count alone would let the "nothing to archive" guard below throw away
-            # members this already wrote.
-            # Gated on the grant's SCOPE, not just on the permission. Both reasonless
-            # exits here are the operator's own decision rather than a failed read: no
-            # grant at all, and a grant whose recorded scope does not reach this
-            # payload. Per the invariant this module walks, a policy decline may be
-            # reasonless -- and deliberately sets NO `conversations_skipped`, because
-            # that field suppresses the retention sweep. Writing one here would freeze
-            # retention on EVERY install that granted Layer B before the export
-            # existed, all at once, which is the unbounded-accumulation failure the
-            # suppression exists to avoid rather than an instance of it.
-            #
-            # And suppressing nothing is SAFE here, which is the claim that makes the
-            # reasonless exit legitimate rather than convenient. The sweep is only
-            # dangerous when an earlier archive holds conversations this run does not,
-            # and no released version wrote one: in every released build the sessions
-            # archive has exactly the `crew` and `cli` roots and the export does not
-            # exist. Nothing needs protecting, under any grant. The bound on that claim
-            # is a host that ran an UNRELEASED build, which could hold conversations
-            # under a legacy grant; that is a test host, not an operator install.
-            #
-            # Visibility is carried as the grant's STATE, the way the Layer B gate
-            # itself is: `layer_b_scope` below says the grant covers `cli`, rather than
-            # claiming an export was skipped.
-            conversations = (
-                _export_cli_conversations(tar)
-                if layer_b_conversations
-                else _ConversationExport(0, 0)
-            )
-            count += conversations.rows
-        if count == 0 and conversations.members == 0:
-            raise RuntimeError("no session files to archive")
-        # Take hold of the finished archive ONCE and read nothing by name after.
-        # ``_open_pinned_archive_fd`` opens it O_NOFOLLOW relative to the pinned
-        # staging directory and refuses a symlink, a non-regular file, a hard link,
-        # or a file this process does not own -- so what the descriptor reaches is
-        # the archive this run just wrote, and the size, both fingerprints and the
-        # upload all read THAT descriptor.
-        archive_fd = _open_pinned_archive_fd(tmp_dir, dir_fd, name)
+        # The `cli` half and the kiro-cli terminal conversation store (the chat tables
+        # in `data.sqlite3`, exported table-scoped and never file-copied, because the
+        # same file holds live bearer tokens) are asked for on the SAME permission,
+        # not on the crew half's terms, because they are the same data class: both
+        # carry what a model actually held, while the crew transcript carries what was
+        # DISPLAYED with display-time redaction applied. An export that rode ungated
+        # would carry the terminal's context out of an install whose operator withheld
+        # exactly that, through a second path the permission does not watch -- and an
+        # object already in a bucket cannot be un-sent. It is also what puts the
+        # export behind the withdrawal recheck below, which keys off `layer_b`.
+        #
+        # The conversations are gated on the grant's SCOPE, not just on the
+        # permission. Both reasonless exits are the operator's own decision rather
+        # than a failed read: no grant at all, and a grant whose recorded scope does
+        # not reach this payload. A policy decline may be reasonless, and
+        # deliberately sets NO `conversations_skipped`, because that field suppresses
+        # the retention sweep. Writing one here would freeze retention on EVERY
+        # install that granted Layer B before the export existed, all at once, which
+        # is the unbounded-accumulation failure the suppression exists to avoid
+        # rather than an instance of it.
+        #
+        # And suppressing nothing is SAFE here, which is the claim that makes the
+        # reasonless exit legitimate rather than convenient. The sweep is only
+        # dangerous when an earlier archive holds conversations this run does not,
+        # and no released version wrote one: in every released build the sessions
+        # archive has exactly the `crew` and `cli` roots and the export does not
+        # exist. Nothing needs protecting, under any grant. The bound on that claim
+        # is a host that ran an UNRELEASED build, which could hold conversations
+        # under a legacy grant; that is a test host, not an operator install.
+        #
+        # Visibility is carried as the grant's STATE, the way the Layer B gate itself
+        # is: `layer_b_scope` below says the grant covers `cli`, rather than claiming
+        # an export was skipped. When the conversations WERE asked for and the gateway
+        # could not carry them, its answer says why, and that reason is what the
+        # record's `conversations_skipped` carries.
+        #
+        # A run with nothing to archive (no session file in either permitted tree and
+        # no conversation member) is refused by the gateway, and reads as "no session
+        # files to archive", as it always did.
+        answer = _gateway_export(KIND_SESSIONS, cli=layer_b, conversations=layer_b_conversations)
+        archive_fd = _take_export(KIND_SESSIONS, answer, tmp_dir, dir_fd, name)
         try:
-            # The descriptor was taken on the archive this run wrote and every later
+            # Counted from the archive, apart, because the RECORD below must describe
+            # the archive, not the permission. A permitted run whose kiro-cli directory
+            # is absent or empty -- an ordinary state on a fresh or CLI-idle install --
+            # carries no `cli` root, and the crew half alone gets it past the gateway's
+            # "nothing to archive" refusal, so recording the permission would file a
+            # crew-only archive as carrying Layer B. Members and rows are kept apart as
+            # well: a present-but-empty allowlisted table is carried so a restore sees
+            # the real schema, which is a `conversations/` root with zero rows.
+            carried = _sessions_carried(answer, archive_fd)
+            # Said on every run that left something out, whether it then uploads or
+            # finds the trees unchanged, and recorded on both records below: a file the
+            # gateway cannot carry (a chat image is not UTF-8 text) must not leave the
+            # backup with nothing saying so. The count is all the gateway answers, and
+            # all this line carries.
+            if carried.left_out:
+                logger.warning(
+                    "aws-control: the sessions archive for %s leaves out %d entries the "
+                    "gateway could not carry (a link, a hard link, a FIFO, a file over its "
+                    "size limit or not UTF-8 text such as a chat image, a name it would "
+                    "redact, or a folder it could not read); the run record's left_out "
+                    "says how many",
+                    account,
+                    carried.left_out,
+                )
+            # The descriptor was taken on the archive this run staged and every later
             # step reads it, so the size, the tree digest, the body digest and the
             # uploaded bytes all describe one object reached without re-resolving the
             # name.
             #
-            # `volatile_root=False`: this archive's roots are `crew` and `cli`, which
-            # are meaningful and stable. Only the snapshot bundle carries a timestamped
-            # root. The entry set is read from the pinned descriptor (``fd``), not by
-            # re-opening the name.
+            # `volatile_root=False`: this archive's roots are `crew`, `cli` and
+            # `conversations`, which are meaningful and stable. Only the snapshot
+            # bundle carries a timestamped root. The entry set is read from the pinned
+            # descriptor (``fd``), not by re-opening the name.
             tree = _tree_fingerprint(None, volatile_root=False, fd=archive_fd)
             baseline = _unchanged_baseline(
                 account, KIND_SESSIONS, tree, profile, region, bucket, caller=caller
@@ -544,9 +519,10 @@ def run_sessions_backup(
                     KIND_SESSIONS,
                     baseline,
                     tree,
-                    layer_b=(layer_b_files > 0 or conversations.members > 0),
-                    conversations_skipped=conversations.skipped,
+                    layer_b=(carried.cli_files > 0 or carried.conversation_members > 0),
+                    conversations_skipped=carried.conversations_skipped,
                     layer_b_scope=layer_b_scope,
+                    left_out=carried.left_out,
                 )
                 if record is not None:
                     logger.info(
@@ -717,14 +693,15 @@ def run_sessions_backup(
                 _body_fingerprint(fd=archive_fd),
                 version,
                 tree=tree,
-                layer_b=(layer_b_files > 0 or conversations.members > 0),
-                conversations_skipped=conversations.skipped,
+                layer_b=(carried.cli_files > 0 or carried.conversation_members > 0),
+                conversations_skipped=carried.conversations_skipped,
                 layer_b_scope=layer_b_scope,
+                left_out=carried.left_out,
                 # Records that THIS archive carries a `conversations/` root, so a later run
                 # that carries none knows an older archive is the only copy. Keyed on
                 # MEMBERS rather than rows, because a present-but-empty allowlisted table is
                 # still carried and a restore still needs it.
-                conversations_retained=conversations.members > 0,
+                conversations_retained=carried.conversation_members > 0,
             )
             # After the archive and after the ledger write, and with its own
             # authorization: a caption must never delay or endanger the payload.
@@ -734,8 +711,8 @@ def run_sessions_backup(
             # done -- and it cannot fail the run. See _prune_remote_archives.
             #
             # SKIPPED whenever the conversation export reported ANY reason. Deliberately a
-            # predicate on the field, not membership in a list of reasons: every reason this
-            # module emits belongs in that list, so the list was only a slower way of
+            # predicate on the field, not membership in a list of reasons: every reason the
+            # gateway emits belongs in that list, so the list was only a slower way of
             # writing "any reason at all" -- and a sixth reason added later by someone who
             # never read this comment cannot be forgotten from a predicate, while it can
             # absolutely be forgotten from a frozenset. The two lists would have had to be
@@ -795,8 +772,14 @@ def run_sessions_backup(
             # qualifying cases -- same reason the `skipped` suppression is a predicate: a
             # second list to keep in sync is a place to forget one, and the cost of
             # forgetting here is a permanent delete.
-            decline = conversations.skipped
-            if not decline and conversations.members == 0:
+            #
+            # Files the gateway's walk LEFT OUT are deliberately not a third condition.
+            # Some are left out of every run (a chat image is not UTF-8 text), so a
+            # decline on them would stop retention for good. The sweep itself keeps the
+            # newest archive that left nothing out instead, one past the count
+            # (`retention._newest_complete_archive`).
+            decline = carried.conversations_skipped
+            if not decline and carried.conversation_members == 0:
                 if a_retained_archive_carries_conversations(account):
                     decline = "conversations_retained_in_an_older_archive"
             if decline:
@@ -821,6 +804,7 @@ def run_sessions_backup(
                     "unrecorded": 0,
                     "unrecordedBytes": 0,
                     "skipped": "",
+                    "kept": "",
                 }
                 _audit_retention(
                     account,
@@ -849,7 +833,7 @@ def run_sessions_backup(
                     caller=caller,
                     # Only when THIS run carried no conversations. A run that carried them
                     # set the fact itself, so re-checking would refuse its own sweep.
-                    recheck_conversations_retained=conversations.members == 0,
+                    recheck_conversations_retained=carried.conversation_members == 0,
                 )
             return record
         finally:
@@ -1182,7 +1166,6 @@ _PART_MODULES: tuple[str, ...] = tuple(
         "catalog",
         "retention",
         "archive_inputs",
-        "conversations",
         "restore",
     )
 )
@@ -1257,15 +1240,21 @@ if _typing.TYPE_CHECKING:
     # shown, so a misspelled or mis-called ``backup.X`` stays a type error. The
     # composition-contract test pins this list equal to ``_EXPORTS``.
     from .backup_parts.archive_inputs import (  # noqa: F401
+        _CLI_ROOT,
+        _CONVERSATIONS_ROOT,
         _COPY_CHUNK,
         _EXPORT_NAME_RE,
         _EXPORTS_DIR,
         _REASON_RE,
+        _REFUSAL_TEXT,
         _SHA256_RE,
+        NamedTuple,
         _copy_fd,
         _export_fields,
+        _export_name,
+        _open_pinned_archive_fd,
+        _SessionsCarried,
         _sha256_at,
-        is_link_or_junction,
         open_file_no_reparse,
         stat_owned_by_current_user,
     )
@@ -1279,35 +1268,6 @@ if _typing.TYPE_CHECKING:
         _section_files,
         list_remote_backups,
         read_remote_label,
-    )
-    from .backup_parts.conversations import (  # noqa: F401
-        _CONVERSATION_BATCH_ROWS,
-        _CONVERSATION_MAX_CELL_BYTES,
-        _CONVERSATION_READ_ID,
-        _CONVERSATION_TABLES,
-        _CONVERSATIONS_ARC_PREFIX,
-        _CONVERSATIONS_DB_ARCNAME,
-        _CONVERSATIONS_MANIFEST_ARCNAME,
-        IO,
-        NamedTuple,
-        _add_bytes,
-        _add_open_file,
-        _conversation_scratch_parent,
-        _copy_table,
-        _kiro_cli_conversation_db,
-        _open_pinned_scratch,
-        _redacted_row,
-        _refuse_an_oversized_cell,
-        _store_relocated_outside_the_fence,
-        _store_write_time,
-        first_linked_ancestor,
-        hooks,
-        redact_log_via_context,
-        sqlite3,
-        state_db_candidates,
-        sys,
-        tempfile,
-        urllib,
     )
     from .backup_parts.egress_text import (  # noqa: F401
         LABEL_MAX_CHARS,
@@ -1328,6 +1288,7 @@ if _typing.TYPE_CHECKING:
         hashlib,
         io,
         stat,
+        tarfile,
     )
     from .backup_parts.identity import (  # noqa: F401
         _INSTALL_ID_RE,
@@ -1368,6 +1329,7 @@ if _typing.TYPE_CHECKING:
         remembered_archives,
         retention_owned_keys,
         uploaded_keys,
+        uploaded_left_out,
         uploaded_objects,
         uploaded_versions,
     )
@@ -1375,7 +1337,6 @@ if _typing.TYPE_CHECKING:
         _NIGHTLY_CONSENT_READERS,
         BLOCK_HOST_UNSUPPORTED,
         BLOCK_OTHER_ACCOUNT,
-        BLOCK_REDACTION_ON,
         FAILURE_ERROR_MAX_CHARS,
         NIGHTLY_RETRY_BACKOFF_SECS,
         NIGHTLY_WINDOW_SECS,
@@ -1383,7 +1344,6 @@ if _typing.TYPE_CHECKING:
         _a_day_since_last_run,
         _backoff_withholds,
         _granted,
-        _unattended_sessions_redaction_gap,
         clear_nightly_no_key_skip,
         due_for_nightly,
         due_for_sessions_nightly,
@@ -1399,18 +1359,20 @@ if _typing.TYPE_CHECKING:
         scheduled_snapshot_blocked_code,
         set_nightly,
         set_nightly_sessions,
-        snapshot_redact,
     )
     from .backup_parts.restore import (  # noqa: F401
         STAGING_NAME_MAX_BYTES,
         _recover_recorded_version,
         _staging_name,
+        is_link_or_junction,
         restore_download,
+        tempfile,
     )
     from .backup_parts.retention import (  # noqa: F401
         _RETENTION_GATE,
         RETENTION_KEEP_MIN,
         RETENTION_KEEP_STATE_KEY,
+        RETENTION_KEPT_COMPLETE,
         RETENTION_LAST_SWEEP_STATE_KEY,
         RETENTION_UNCLAIMED_STATE_KEY,
         RETENTION_UNRECORDED_STATE_KEY,
@@ -1420,6 +1382,7 @@ if _typing.TYPE_CHECKING:
         _current_version_is_ours,
         _delete_under_the_retention_gate,
         _filed_by_the_gate,
+        _newest_complete_archive,
         _newest_first,
         _prune_recorded_versions,
         _record_unclaimed,
@@ -1444,6 +1407,7 @@ if _typing.TYPE_CHECKING:
         NIGHTLY_NO_KEY_STATE_KEY,
         SESSIONS_CONVERSATIONS_RETAINED_KEY,
         STATE_DIR_LEAF,
+        UPLOAD_LEFT_OUT_STATE_KEY,
         Optional,
         _account_state,
         _account_view,
@@ -1455,17 +1419,23 @@ if _typing.TYPE_CHECKING:
         _merge_pending,
         _merge_unpersisted,
         _merge_uploads,
+        _put_left_out,
         _read_state_checked,
         _read_state_for_update,
+        _record_left_out,
+        _release_persisted_facts,
         _release_persisted_versions,
         _remember_unpersisted,
         _run_is_newer,
+        _run_left_out,
         _run_lock,
         _set_conversations_retained,
         _state_key,
         _state_lock,
         _state_path,
         _StateUnreadable,
+        _unpersisted_conversations_retained,
+        _unpersisted_left_out,
         _unpersisted_lock,
         _unpersisted_runs,
         _unpersisted_uploads,
@@ -1480,11 +1450,8 @@ if _typing.TYPE_CHECKING:
         write_state,
     )
     from .backup_parts.traversal import (  # noqa: F401
-        _MAX_TREE_DEPTH,
         _O_DIRECTORY,
         _O_NOFOLLOW,
-        _O_NONBLOCK,
-        _add_pinned,
         kind_unavailable_reason,
     )
     from .backup_parts.uploads import (  # noqa: F401

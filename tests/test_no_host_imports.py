@@ -1,12 +1,12 @@
 """Only the host shim reaches Kiro Crew, only through ``importlib``, and only by its table.
 
 The gateway's public surface for an app is the ``AppContext`` its hooks get and the
-structural route records the registry accepts. AWS Control also calls gateway
-functions no App Kit seam provides yet (the security event log's internal-read
-audit, the sessions archive's session and conversation stores, the conversation
-export's log redaction; PORTING.md lists each). Those are resolved from the running gateway in
-``backend/_host.py`` alone, by name through ``importlib``, each with a refusing
-stand-in, so a missing one refuses the work instead of breaking the module load. No
+structural route records the registry accepts. AWS Control also reads the backend
+SDK's names, the seam registry, and one gateway function no App Kit seam provides yet
+(the restricted-session predicate; PORTING.md lists it). Those are resolved from the
+running gateway in ``backend/_host.py`` alone, by name through ``importlib``, each with
+a refusing stand-in, so a missing one refuses the work instead of breaking the module
+load. No
 other backend module may import ``kiro_crew`` in any form or name one of its
 modules, and the shim has no ``kiro_crew`` import statement. The table is pinned
 here, so a new reach into the host cannot be added without this test (and
@@ -24,13 +24,8 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parents[1] / "backend"
 _SHIM = "_host.py"
 
-#: module -> names. Each row is a gap PORTING.md names with the seam it needs.
+#: module -> names. A private row is a gap PORTING.md names with the seam it needs.
 PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
-    "kiro_crew": (
-        "hooks",
-        "snapshot_redact",
-    ),
-    "kiro_crew._sqlite_compat": ("sqlite3",),
     "kiro_crew.apps.backend_sdk": (
         "AWSError",
         "ArtifactNotFoundError",
@@ -40,9 +35,7 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "contains_credential_finding",
         "contains_exfiltration_url",
         "file_lock",
-        "first_linked_ancestor",
         "is_link_or_junction",
-        "mkdirs_owner_only",
         "open_file_no_reparse",
         "open_lock_file",
         "publish_denied_reason",
@@ -50,11 +43,7 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "stat_owned_by_current_user",
     ),
     "kiro_crew.apps.seams": (),
-    "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
-    "kiro_crew.history": ("SESSIONS_DIR_NAME",),
-    "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
-    "kiro_crew.platform.context": ("redact_log_via_context",),
 }
 
 

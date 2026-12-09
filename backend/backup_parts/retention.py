@@ -19,9 +19,10 @@ from . import _FACADE_MODULE
 from .catalog import _archive_sort_key
 from .egress_text import _redact_log_text
 from .fingerprints import _is_provable_version_id
-from .identity import KEY_SEP, KIND_SUBPATHS, LABEL_OBJECT_NAME, _key_basename
-from .ledger import retention_owned_keys, uploaded_versions
+from .identity import KEY_SEP, KIND_SESSIONS, KIND_SUBPATHS, LABEL_OBJECT_NAME, _key_basename
+from .ledger import retention_owned_keys, uploaded_left_out, uploaded_versions
 from .state import (
+    UPLOAD_LEFT_OUT_STATE_KEY,
     _account_state,
     _account_view,
     _account_view_checked,
@@ -396,6 +397,40 @@ def _newest_first(keys: dict[str, list[dict[str, Any]]]) -> list[str]:
     return sorted(keys, key=lambda k: _archive_sort_key(_entry(k)), reverse=True)
 
 
+#: Why a sessions sweep kept one archive past its count, as the sweep's outcome, its
+#: last-sweep record and its log line say it.
+RETENTION_KEPT_COMPLETE = (
+    "kept the newest archive that left nothing out, because every newer archive the "
+    "count keeps left files out"
+)
+
+
+def _newest_complete_archive(account: str, by_age: list[str], keep: int, newest_key: str) -> str:
+    """The archive a sessions sweep keeps past ``keep``, or ``""`` when it keeps none.
+
+    The gateway's walk leaves out what it cannot carry, and some of that is ordinary
+    and permanent: a chat image is not UTF-8 text, so an install that has shown one
+    leaves files out of every run. Declining the whole sweep while anything is left
+    out would therefore stop retention for good and let the drive grow every night.
+    Sweeping as usual would retire the older archive holding the only off-host copy of
+    those files. So the count is honoured, and ONE archive more is kept: the newest
+    one that left nothing out, when none of the archives the count keeps did. The pile
+    stays bounded at the count plus one.
+
+    Complete means a recorded count of 0, or no count at all
+    (:data:`UPLOAD_LEFT_OUT_STATE_KEY` says why absence is complete). When no archive
+    in the listing is complete there is nothing to protect, and nothing extra is kept.
+    """
+    left_out = uploaded_left_out(account)
+
+    def complete(key: str) -> bool:
+        return left_out.get(key, 0) == 0
+
+    if complete(newest_key) or any(complete(key) for key in by_age[:keep]):
+        return ""
+    return next((key for key in by_age[keep:] if key != newest_key and complete(key)), "")
+
+
 def _current_version_is_ours(rows: list[dict[str, Any]], recorded: str) -> bool:
     """Whether the version a restore would fetch FIRST under this key is ``recorded``.
 
@@ -496,7 +531,8 @@ def _audit_retention(
                 # pair appended here can only ever cost itself to the cap, never
                 # displace the count that says whether archives were erased.
                 f"unrecorded={outcome['unrecorded']} "
-                f"unrecordedBytes={outcome['unrecordedBytes']}"
+                f"unrecordedBytes={outcome['unrecordedBytes']} "
+                f"keptComplete={1 if outcome.get('kept') else 0}"
             )[:200],
             error=error[:200],
         )
@@ -686,6 +722,10 @@ def _record_last_sweep(account: str, kind: str, outcome: dict[str, Any], result:
             "versions": int(outcome["versions"]),
             "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds"),
         }
+        # Only when the sweep kept an archive past its count, so every other ending
+        # keeps its shape.
+        if outcome.get("kept"):
+            last[kind]["kept"] = str(outcome["kept"])
 
     try:
         _locked_state_update(mutate)
@@ -706,6 +746,10 @@ def _prune_recorded_versions(
     eligible: set[str],
 ) -> None:
     """Drop version records the listing proves name objects that are gone.
+
+    The per-archive left-out counts (:data:`UPLOAD_LEFT_OUT_STATE_KEY`) are keyed the
+    same way and end the same way, here. An archive the listing proves gone can be
+    neither kept nor retired, so dropping its count changes no sweep.
 
     This is what makes :data:`MAX_RECORDED_VERSIONS` a backstop rather than a horizon.
     A record lives as long as its archive does and this is the only thing that ends it,
@@ -753,15 +797,16 @@ def _prune_recorded_versions(
 
     def mutate(state: dict[str, Any]) -> None:
         entry = _account_state(state, account)
-        recorded = entry.get("upload_versions")
-        if not isinstance(recorded, dict):
-            # Nothing to prune, and nothing to repair either: a corrupted level is
-            # rebuilt by `_merge_uploads` on the next push, which is where that
-            # decision already lives. Publishing an empty map from here would throw
-            # away every version record on the strength of one bad read.
-            return
-        for key in [key for key in recorded if isinstance(key, str) and _gone(key)]:
-            recorded.pop(key, None)
+        for field in ("upload_versions", UPLOAD_LEFT_OUT_STATE_KEY):
+            recorded = entry.get(field)
+            if not isinstance(recorded, dict):
+                # Nothing to prune, and nothing to repair either: a corrupted level is
+                # rebuilt by the next push's writer, which is where that decision
+                # already lives. Publishing an empty map from here would throw away
+                # every record on the strength of one bad read.
+                continue
+            for key in [key for key in recorded if isinstance(key, str) and _gone(key)]:
+                recorded.pop(key, None)
 
     try:
         _locked_state_update(mutate)
@@ -845,6 +890,12 @@ def _prune_remote_archives(
     objects are old, and acting on one is how a retention pass deletes the history
     and keeps nothing.
 
+    And one archive past the count, for the sessions kind only: when every archive the
+    count keeps left files out (the gateway's walk cannot carry a file that is not UTF-8
+    text, such as a chat image), the newest archive that left nothing out is kept too,
+    so the last complete copy is never retired by a run that is not complete. See
+    :func:`_newest_complete_archive`; the outcome's ``kept`` says when it happened.
+
     Returns a record of what it did, for the log line and for tests. Callers
     ignore it: there is no outcome here that should change the run's own result.
     """
@@ -872,6 +923,9 @@ def _prune_remote_archives(
         "unrecorded": 0,
         "unrecordedBytes": 0,
         "skipped": "",
+        # Why the sweep kept an archive past the count, or "". Only a sessions sweep
+        # sets it; see :func:`_newest_complete_archive`.
+        "kept": "",
     }
     # First, and before any cloud call, because neither branch needs one to decline.
     #
@@ -1139,6 +1193,21 @@ def _prune_remote_archives(
         _prune_recorded_versions(account, kind, install_id, listed_keys, eligible=owned_before)
         by_age = _newest_first(live)
         candidates = [key for key in by_age[keep:] if key != newest_key]
+        if kind == KIND_SESSIONS:
+            complete = _newest_complete_archive(account, by_age, keep, newest_key)
+            if complete:
+                candidates.remove(complete)
+                outcome["kept"] = RETENTION_KEPT_COMPLETE
+                logger.info(
+                    "aws-control: %s retention for %s under install %s keeps %s past "
+                    "keep=%d: it %s",
+                    kind,
+                    account,
+                    install_id,
+                    _key_basename(complete),
+                    keep,
+                    RETENTION_KEPT_COMPLETE,
+                )
         # `ours` proved the KEY. This proves the VERSION, which is what the delete
         # below actually erases: a key can carry a version this install did not
         # write, and the recorded id is the only thing that says which one is ours.
@@ -1462,7 +1531,9 @@ def retention_last_sweep(account: str) -> dict[str, Any]:
     ``{kind: {"result": str, "skipped": str, "retired": int, "versions": int,
     "at": iso8601}}``, and absent for a kind no sweep has ended for yet. ``result`` is
     ``successful``, ``refused`` or ``failed``; see
-    :data:`RETENTION_LAST_SWEEP_STATE_KEY` for what each covers.
+    :data:`RETENTION_LAST_SWEEP_STATE_KEY` for what each covers. A sessions sweep that
+    kept one archive past its count also carries ``"kept"``, saying why
+    (:data:`RETENTION_KEPT_COMPLETE`).
 
     Read it BESIDE :func:`retention_keep`. That one says what the sweep WOULD act on;
     this says what the last one did, and a refusal is recorded like any other ending,

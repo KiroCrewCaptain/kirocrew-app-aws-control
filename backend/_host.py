@@ -39,27 +39,23 @@ the app takes from the gateway comes through this file, in two kinds.
    - ``ctx.host_exports`` (level 41, ``hostData`` ``export.*``), as
      :func:`host_exports`: the redacted copies of the person's data the gateway makes
      itself and writes into this app's own ``exports`` folder. The snapshot backup
-     archives its ``snapshot()``.
+     archives its ``snapshot()``, and the sessions archive its ``sessions()``.
 
 2. **Names read by module** (:data:`HOST_IMPORTS`). The ``kiro_crew.apps.backend_sdk``
    row is the public backend SDK: the error classes the gateway's seams raise
    (``AWSError``, the artifact library's not-found one, the durable-jobs two), the
-   atomic write, the owner-only ``mkdir``, the lock and link helpers, the no-reparse
-   open and the ownership check the staged archive is pinned with, the publish
-   governance answer, the outbound scrub (``scrub_outbound``) and the two
-   content checks a Library push must pass. Each is the gateway's own object or a
-   call-time delegate to it. Every other row is a host function with no App Kit seam
-   yet. The built-in imported them directly, and the app does nothing without them:
-   the security event log's internal-read audit (``hooks``), the sessions archive's
-   session and conversation stores and the conversation export's log redaction. They
-   are resolved by name
-   from the running gateway, one at a time, each with a stand-in for a gateway that
-   lacks it. **Every stand-in refuses**: a missing function raises
-   :class:`HostUnavailable`, a missing exception type is a subclass of it, a missing
-   module raises on first use.
-   :func:`missing` names what this gateway did not provide; ``register_routes``
-   then serves only refusals and ``on_startup`` starts nothing (``ctx.health``
-   names the gap). PORTING.md lists each surface with the seam it needs.
+   atomic write, the lock and link helpers, the no-reparse open and the ownership
+   check the staged archive is pinned with, the publish governance answer, the
+   outbound scrub (``scrub_outbound``) and the two content checks a Library push must
+   pass. Each is the gateway's own object or a call-time delegate to it. The other
+   rows are the seam registry the account policy seam is registered on, and the
+   restricted-session predicate every write runs. They are resolved by name from the
+   running gateway, one at a time, each with a stand-in for a gateway that lacks it.
+   **Every stand-in refuses**: a missing function raises :class:`HostUnavailable`,
+   and a missing exception type is a subclass of it. :func:`missing` names what this
+   gateway did not provide; ``register_routes`` then serves only refusals and
+   ``on_startup`` starts nothing (``ctx.health`` names the gap). PORTING.md lists
+   each surface with the seam it needs.
 
 What the built-in took from the gateway that is plain data, or a helper with no policy
 of its own, is not read here at all: the consent ids, the profile and region patterns,
@@ -77,7 +73,6 @@ import contextlib
 import contextvars
 import importlib
 import logging
-import sqlite3 as _stdlib_sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -530,11 +525,6 @@ def sel() -> _Audit:
 # module -> the names this app uses from it. A name may be a function, a class, a
 # constant or a submodule, exactly as a ``from <module> import <name>`` reads it.
 HOST_IMPORTS: dict[str, tuple[str, ...]] = {
-    "kiro_crew": (
-        "hooks",
-        "snapshot_redact",
-    ),
-    "kiro_crew._sqlite_compat": ("sqlite3",),
     "kiro_crew.apps.backend_sdk": (
         "AWSError",
         "ArtifactNotFoundError",
@@ -544,9 +534,7 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "contains_credential_finding",
         "contains_exfiltration_url",
         "file_lock",
-        "first_linked_ancestor",
         "is_link_or_junction",
-        "mkdirs_owner_only",
         "open_file_no_reparse",
         "open_lock_file",
         "publish_denied_reason",
@@ -554,55 +542,17 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "stat_owned_by_current_user",
     ),
     "kiro_crew.apps.seams": (),
-    "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
-    "kiro_crew.history": ("SESSIONS_DIR_NAME",),
-    "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
-    "kiro_crew.platform.context": ("redact_log_via_context",),
 }
 
 #: Names that are exception types: their stand-in must be catchable.
 _EXCEPTIONS = frozenset({"AWSError", "JobError", "UnknownJobKind", "ArtifactNotFoundError"})
-
-#: Names that are modules: their stand-in raises on the first attribute read.
-_MODULES = frozenset(
-    {
-        "hooks",
-        "snapshot_redact",
-    }
-)
-
-
-class _MissingModule:
-    """A host module this gateway does not have: every attribute read refuses."""
-
-    _aws_control_stand_in = True
-
-    def __init__(self, name: str) -> None:
-        self.__name = name
-
-    def __getattr__(self, attr: str) -> Any:
-        raise HostUnavailable(f"this Kiro Crew does not provide {self.__name}.{attr}")
-
-
-class _MissingConstant(str):
-    """A host constant this gateway does not have (an empty string, flagged)."""
-
-    _aws_control_stand_in = True
 
 
 def _stand_in(module_name: str, name: str) -> Any:
     qualified = f"{module_name}.{name}"
     if name in _EXCEPTIONS:
         return type(name, (HostUnavailable,), {"_aws_control_stand_in": True})
-    if name in _MODULES:
-        return _MissingModule(qualified)
-    if name == "sqlite3":
-        # The host's shim only picks a newer SQLite build when one is installed;
-        # the standard library's module is the same API.
-        return _stdlib_sqlite3
-    if name.isupper():
-        return _MissingConstant("")
 
     def refused(*_args: Any, **_kwargs: Any) -> Any:
         raise HostUnavailable(f"this Kiro Crew does not provide {qualified}")

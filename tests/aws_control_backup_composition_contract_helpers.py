@@ -15,7 +15,6 @@ from types import ModuleType
 from backend.backup_parts import (
     archive_inputs,
     catalog,
-    conversations,
     egress_text,
     fingerprints,
     identity,
@@ -48,6 +47,5 @@ PARTS: tuple[ModuleType, ...] = (
     catalog,
     retention,
     archive_inputs,
-    conversations,
     restore,
 )

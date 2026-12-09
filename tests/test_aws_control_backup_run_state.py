@@ -379,6 +379,41 @@ class TestALostRunWriteDoesNotReUploadForever:
         finally:
             backup._unpersisted_runs.clear()
 
+    def test_a_later_held_run_does_not_erase_a_held_conversations_fact(self):
+        """Two held uploads in one process, and only the first carried conversations.
+
+        The second replaces the first's held run slot while the first's archive, the only
+        one holding the conversations, stays in the drive. The fact is held per account,
+        so the predicate the sweep declines on still answers True, and the next
+        successful write persists it.
+        """
+        backup._unpersisted_runs.clear()
+        try:
+            with self._full_disk():
+                backup._record_run(
+                    ACCOUNT,
+                    backup.KIND_SESSIONS,
+                    "sessions/wide.tar.gz",
+                    7,
+                    conversations_retained=True,
+                )
+                backup._record_run(ACCOUNT, backup.KIND_SESSIONS, "sessions/narrow.tar.gz", 7)
+            held = backup._held_runs(ACCOUNT)[backup.KIND_SESSIONS]
+            assert held["key"] == "sessions/narrow.tar.gz"
+            assert backup._RUN_CONVERSATIONS_RETAINED not in held
+            assert backup.a_retained_archive_carries_conversations(ACCOUNT) is True
+
+            backup.set_nightly(ACCOUNT, True)
+            assert (
+                self._on_disk()["accounts"][ACCOUNT][backup.SESSIONS_CONVERSATIONS_RETAINED_KEY]
+                is True
+            )
+            # Persisted, so nothing is held any more, and the document answers alone.
+            assert (backup._state_key(), ACCOUNT) not in backup._unpersisted_conversations_retained
+            assert backup.a_retained_archive_carries_conversations(ACCOUNT) is True
+        finally:
+            backup._unpersisted_runs.clear()
+
     def test_a_lost_write_does_not_leave_the_nightly_loop_due(self):
         backup.set_nightly(ACCOUNT, True)
         with self._full_disk():

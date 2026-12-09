@@ -16,9 +16,9 @@ this app from running on Windows; it only misinformed the App Store detail
 page a user reads before enabling it.
 
 **The one feature that genuinely cannot run there.** The sessions backup archives
-agent-writable directories and uploads them unattended, so it walks the tree
-descriptor-pinned (``openat``) and REFUSES rather than falling back to a
-name-based walk that a junction swapped in mid-descent could redirect. Windows
+agent-writable directories and uploads them unattended, so the gateway's export
+walks the tree descriptor-pinned (``openat``) and REFUSES rather than falling back
+to a name-based walk that a junction swapped in mid-descent could redirect. Windows
 has neither ``dir_fd`` support nor an fd-accepting ``os.scandir``, so the refusal
 is permanent there. These tests pin that the condition is answerable BEFORE the
 work rather than only as a ``RuntimeError`` inside a failed run record after the
@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
@@ -176,13 +176,20 @@ def test_the_stated_reason_is_the_same_text_the_worker_would_raise(monkeypatch):
 
 
 def test_the_tree_walker_still_refuses_independently(monkeypatch):
-    """``_add_tree``'s own guard is defense in depth and must not be removed: it is
-    what stops a future caller from reintroducing a name-based walk of these
-    agent-writable directories by going around ``run_sessions_backup``.
+    """The walk's own guard is defense in depth: it is what stops a future caller
+    from reintroducing a name-based walk of these agent-writable directories by going
+    around ``run_sessions_backup``. The walk is the gateway's now
+    (``ctx.host_exports.sessions``), so the guard is its refusal, asked here directly
+    through the seam with no pre-flight of this app's in front of it.
     """
-    monkeypatch.setattr(backup_mod, "_CAN_PIN_TRAVERSAL", False)
-    with pytest.raises(RuntimeError):
-        backup_mod._add_tree(cast(Any, None), APP_ROOT, "crew")
+    from kiro_crew import pinned_fs
+
+    from backend import _host
+
+    monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
+    with pytest.raises(PermissionError) as refused:
+        _host.host_exports().sessions(cli=True, conversations=True)
+    assert getattr(refused.value, "reason", None) == "unsupported_platform"
 
 
 # ---------------------------------------------------------------------------
