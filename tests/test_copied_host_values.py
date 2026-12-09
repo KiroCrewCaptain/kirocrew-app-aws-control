@@ -11,7 +11,10 @@ the pinned original:
   bucket-policy statement, byte for byte as the drive serializes it into the policy;
 * the facade mirror is compared as code;
 * every other helper is driven through the same inputs as the original and must give
-  the same answers.
+  the same answers. ``trimmed_stderr`` is the one helper that differs by design: it
+  scrubs through the backend SDK's outbound pass where the engine calls the gateway's
+  redactor directly, so it answers as the engine's on text with nothing to remove, and
+  on a credential it must remove what the engine removes, before the cut.
 
 A failure here means Kiro Crew changed one of them: update the copy, never the
 comparison.
@@ -33,8 +36,10 @@ from kiro_crew import _facade_mirror as host_facade_mirror
 from kiro_crew import aws_consent
 from kiro_crew import loop_lock as host_loop_lock
 from kiro_crew.dashboard import body_numbers as host_body_numbers
+from kiro_crew.apps import backend_sdk
 from kiro_crew.deploy import engine
 from kiro_crew.deploy import profiles as deploy_profiles
+from kiro_crew.platform import context
 from kiro_crew.testing.synthetic_credentials import aws_secret, github_classic
 
 # ---------------------------------------------------------------------------
@@ -179,25 +184,80 @@ def test_body_int_answers_as_the_hosts():
         ), repr(value)
 
 
-def _stderr_samples() -> list[str]:
+#: CLI stderr with nothing in it to remove, so both sides must answer it byte for byte.
+_PLAIN_STDERR = (
+    "",
+    "   \n",
+    "An error occurred (AccessDenied) when calling the ListBuckets operation\n",
+    "x" * 300,
+)
+
+
+def _credential_stderr() -> list[tuple[str, str]]:
+    """CLI stderr carrying a credential, with the credential planted in it."""
+    straddling = github_classic(seed=21)
+    padded = github_classic(seed=22)
+    aws_key = aws_secret(seed=23)
     return [
-        "",
-        "   \n",
-        "An error occurred (AccessDenied) when calling the ListBuckets operation\n",
-        "x" * 300,
         # A credential the naive ``[:200]`` would cut in half.
-        "x" * 189 + " " + github_classic(seed=21) + " trailing context",
-        "  token " + github_classic(seed=22) + "  ",
-        f"aws_secret_access_key = {aws_secret(seed=23)}",
+        ("x" * 189 + " " + straddling + " trailing context", straddling),
+        ("  token " + padded + "  ", padded),
+        (f"aws_secret_access_key = {aws_key}", aws_key),
     ]
 
 
 def test_trimmed_stderr_answers_as_the_engines():
-    for index, err in enumerate(_stderr_samples()):
-        assert aws_values.trimmed_stderr(err) == engine._trimmed_stderr(err), index
-        assert aws_values.trimmed_stderr(err, limit=40) == engine._trimmed_stderr(
-            err, limit=40
-        ), index
+    for err in _PLAIN_STDERR:
+        for limit in (200, 40):
+            assert aws_values.trimmed_stderr(err, limit=limit) == engine._trimmed_stderr(
+                err, limit=limit
+            ), (err[:20], limit)
+
+
+def test_trimmed_stderr_removes_what_the_engine_removes_before_the_cut():
+    for index, (err, secret) in enumerate(_credential_stderr()):
+        start = err.strip().index(secret)
+        # The engine removes it, so the copy must as well, at either limit.
+        assert secret not in engine._trimmed_stderr(err, limit=len(err)), index
+        for limit in (200, 40, len(err)):
+            out = aws_values.trimmed_stderr(err, limit=limit)
+            assert len(out) <= limit, (index, limit)
+            assert secret not in out, (index, limit)
+        # Cut INSIDE the credential: had the cut come first, the head of the token
+        # before the limit would be the last thing in the result.
+        for cut in (10, len(secret) // 2, len(secret) - 1):
+            limit = start + cut
+            out = aws_values.trimmed_stderr(err, limit=limit)
+            assert len(out) <= limit, (index, limit)
+            assert secret[:cut] not in out, (index, limit)
+            assert secret[:10] not in out, (index, limit)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [context.PlatformCompositionError("companion did not compose"), RuntimeError("other")],
+    ids=["composition", "other"],
+)
+def test_trimmed_stderr_withholds_what_the_scrub_cannot_run_over(monkeypatch, failure):
+    # Each caller raises the result inside an ``AWSError`` its handler catches as one,
+    # so the scrub failing must not raise a different type out of here -- and the
+    # stderr it could not scrub must not be returned in its place.
+    def _boom(_text: str) -> Any:
+        raise failure
+
+    monkeypatch.setattr(backend_sdk, "scrub_outbound", _boom)
+    for err, secret in _credential_stderr():
+        out = aws_values.trimmed_stderr(err)
+        assert out == aws_values.STDERR_WITHHELD
+        assert secret not in out
+    assert aws_values.trimmed_stderr("x" * 300, limit=10) == aws_values.STDERR_WITHHELD[:10]
+
+
+def test_the_withheld_text_is_the_gateways_own_wording():
+    from backend import backup
+
+    assert aws_values.STDERR_WITHHELD == context.LOG_WITHHELD_PLACEHOLDER
+    assert aws_values.STDERR_WITHHELD == backup.LOG_WITHHELD_PLACEHOLDER
 
 
 _INSTANT = datetime(2026, 3, 4, 5, 6, 7, 891011, tzinfo=timezone.utc)

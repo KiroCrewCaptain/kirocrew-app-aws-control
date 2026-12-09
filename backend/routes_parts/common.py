@@ -494,8 +494,7 @@ def _guarded(handler: Handler) -> Handler:
             # The permission DECISION must reach SEL, not just the logger --
             # an app token probing the account portal is exactly the event
             # an incident review asks about. The host's gate audits its own
-            # denial as ``aws-control.access`` too, with the caller it resolved;
-            # this row keeps the path.
+            # denial as ``aws-control.access`` too; this row keeps the path.
             await _audit("access", request.path, "denied", error="non-owner caller")
             return denied
         try:

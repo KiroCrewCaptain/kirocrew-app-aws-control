@@ -84,8 +84,15 @@ def deny_insecure_transport_statement(bucket: str, partition: str = "aws") -> di
     }
 
 
+#: What :func:`trimmed_stderr` answers in place of stderr the scrub could not run over:
+#: the gateway's own wording for that state
+#: (``kiro_crew.platform.context.LOG_WITHHELD_PLACEHOLDER``), the same words the backup
+#: engine's log lines carry, so a reader sees one phrase whichever side withheld a text.
+STDERR_WITHHELD = "<withheld: redaction unavailable>"
+
+
 def trimmed_stderr(err: str, limit: int = 200) -> str:
-    """CLI stderr, REDACTED and then trimmed -- in that order.
+    """CLI stderr, SCRUBBED and then trimmed -- in that order.
 
     Order is the whole point. Trimming first can cut a credential in half, and a
     half token matches no redaction pattern: the fragment then survives every
@@ -94,10 +101,27 @@ def trimmed_stderr(err: str, limit: int = 200) -> str:
     gone. Redacting the full text first means the placeholder is what gets
     trimmed, so the cutoff can only shorten already-safe text.
 
-    The redactor is the gateway's, read at call time as the built-in's was. Callers
-    may redact again at their own boundary; these passes are idempotent.
-    """
-    from ._host import redact
+    The scrub is the backend SDK's outbound pass (``scrub_outbound``), read at call
+    time: credential shapes, the credential values inside URLs and the links a reader
+    would be shown as blocked, through the gateway's ACTIVE policy, so an edition's
+    extra patterns apply too. Only its ``text`` is kept.
 
-    text = redact(err.strip())
+    Never raises. The scrub raises when the policy cannot be composed, and then the
+    stderr is withheld: :data:`STDERR_WITHHELD` is what gets trimmed. Every caller puts
+    the result in an ``AWSError``, and the handlers that catch one catch it AS an
+    ``AWSError``: the backup skip probe logs ``head_object_meta``'s and uploads in full,
+    drive creation and the first upload to a drive log ``ensure_tls_only_policy``'s and
+    carry on without the policy, and drive creation turns ``_assert_owned_by``'s into
+    ``BucketLeftBehind``. A raise of another type would escape them, so the refusal
+    keeps its type and only the stderr is held back.
+    An error that reaches a response body still goes through the HTTP surface's own
+    scrub, which refuses as before. Callers may scrub again at their own boundary;
+    these passes are idempotent.
+    """
+    from ._host import scrub_outbound
+
+    try:
+        text = scrub_outbound(err.strip()).text
+    except Exception:  # noqa: BLE001 - any failure withholds the stderr, never passes it
+        text = STDERR_WITHHELD
     return text[:limit]
