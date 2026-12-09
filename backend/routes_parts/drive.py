@@ -41,7 +41,6 @@ from .common import (
 )
 from .._host import bucket_hardening, is_app_enabled
 from .._host import AWSError
-from .._host import redact_credentials, redact_exfiltration_urls  # noqa: F401
 
 # --------------------------------------------------------------------------
 # Drive
@@ -408,11 +407,14 @@ def _redact_preview(data: bytes, size: int) -> tuple[str, bool, bool]:
 
     errors="replace" so a stray non-UTF-8 byte degrades to the replacement
     character instead of failing the whole preview. The text then passes
-    through the same egress redactor as listing and search names: a file
-    that happens to hold a credential renders masked in the dashboard, the
-    same way it would in a chat surface. Whether a redactor FIRED is reported
-    alongside, for the same reason truncation is: a reader checking a config
-    file must be told the masked values are the preview's, not the file's.
+    through the same outbound scrub as listing and search names
+    (``scrub_outbound``): a file that happens to hold a credential renders
+    masked in the dashboard, the same way it would in a chat surface. Whether
+    the scrub removed anything (``ScrubResult.redacted``, which counts what the
+    active policy removed as well as the baseline) is reported alongside, for
+    the same reason truncation is: a reader checking a config file must be told
+    the masked values are the preview's, not the file's. A scrub that cannot
+    run raises, and no preview is served.
 
     Redaction runs over the WHOLE buffer (window + look-ahead) and the cut to
     the window happens after it, so a secret crossing the window's end is
@@ -422,13 +424,14 @@ def _redact_preview(data: bytes, size: int) -> tuple[str, bool, bool]:
     still have seen only partially, and a split run is never shown.
     """
     text = data.decode("utf-8", errors="replace")
-    from .._host import redact_with_findings
+    from .._host import scrub_outbound
 
-    text, credential_hits, url_hits = redact_with_findings(text)
+    scrubbed = scrub_outbound(text)
+    text = scrubbed.text
     truncated = size > _PREVIEW_MAX_BYTES
     if truncated:
         text = _trim_preview(text, _PREVIEW_MAX_BYTES)
-    return text, truncated, bool(credential_hits or url_hits)
+    return text, truncated, scrubbed.redacted
 
 
 def _trim_preview(text: str, limit: int) -> str:

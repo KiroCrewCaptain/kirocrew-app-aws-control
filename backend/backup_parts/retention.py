@@ -17,6 +17,7 @@ from typing import Any
 from .. import storage
 from . import _FACADE_MODULE
 from .catalog import _archive_sort_key
+from .egress_text import _redact_log_text
 from .fingerprints import _is_provable_version_id
 from .identity import KEY_SEP, KIND_SUBPATHS, LABEL_OBJECT_NAME, _key_basename
 from .ledger import retention_owned_keys, uploaded_versions
@@ -29,7 +30,6 @@ from .state import (
     a_retained_archive_carries_conversations,
 )
 from .uploads import _TEARDOWN_REFUSAL, SEL_OP_RETENTION, _authorize_upload
-from .._host import redact_log_via_context
 from .._host import file_lock, open_lock_file
 from .._host import sel
 
@@ -538,7 +538,7 @@ def _audit_unfiled_authorization(
         outcome,
         caller=caller,
         result="failed",
-        error=redact_log_via_context(str(exc)),
+        error=_redact_log_text(str(exc)),
     )
 
 
@@ -936,17 +936,16 @@ def _prune_remote_archives(
         )
     except Exception as exc:
         outcome["skipped"] = "authorization refused"
-        # `redact_log_via_context`, not the two bare egress redactors the engine
-        # uses for labels and object names: this is a gate-side log line, so a host with
-        # a companion policy loaded must not have it scanned with the weaker OSS
-        # pass. It never raises, and with no context installed it runs that same
-        # OSS pass, so the spelling costs nothing where nothing composes.
+        # `_redact_log_text`: the gateway's outbound scrub, through its active policy,
+        # so a host with a companion policy loaded scans this gate-side line with that
+        # policy rather than the weaker OSS pass. It never raises: when the scrub
+        # cannot run, the line carries a fixed placeholder instead of the text.
         logger.warning(
             "aws-control: %s retention for %s was not authorized; the backup itself "
             "succeeded and nothing was deleted: %s",
             kind,
             account,
-            redact_log_via_context(str(exc)),
+            _redact_log_text(str(exc)),
         )
         _audit_unfiled_authorization(account, outcome, exc, caller=caller)
         _record_last_sweep(account, kind, outcome, _authorization_ending(exc))
@@ -1213,7 +1212,7 @@ def _prune_remote_archives(
                 "nothing was deleted: %s",
                 kind,
                 account,
-                redact_log_via_context(str(cause)),
+                _redact_log_text(str(cause)),
             )
             _audit_unfiled_authorization(account, outcome, cause, caller=caller)
             _record_last_sweep(account, kind, outcome, _authorization_ending(cause))
@@ -1274,12 +1273,12 @@ def _prune_remote_archives(
         # successful backup into a failed one. One line, with the reason, and the
         # next run tries again.
         outcome["skipped"] = "cleanup failed"
-        # Gate-side, so the same context-aware log spelling as the refusal above.
+        # Gate-side, so the same never-raising log spelling as the refusal above.
         # One redaction feeds both the log line and the audit event's `error`: a
-        # composed companion's regexes apply to both, and in the one state that
-        # withholds the text the audit entry still fires carrying the placeholder,
-        # which is the shape an auditor can act on.
-        reason = redact_log_via_context(str(exc))
+        # composed companion's regexes apply to both, and when the scrub cannot run
+        # the audit entry still fires carrying the placeholder, which is the shape an
+        # auditor can act on.
+        reason = _redact_log_text(str(exc))
         # Two spellings, because one of them would be false. A failure AFTER the
         # listing may already have erased versions permanently, and the audit entry
         # below carries that count deliberately -- so a log line next to it claiming

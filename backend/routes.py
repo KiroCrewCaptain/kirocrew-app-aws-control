@@ -387,6 +387,4 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from ._host import AWSError  # noqa: F401
     from ._host import LoopBoundLock  # noqa: F401
     from ._host import publish_denied_reason  # noqa: F401
-    from ._host import redact_credentials  # noqa: F401
-    from ._host import redact_exfiltration_urls  # noqa: F401
     from ._host import sel  # noqa: F401

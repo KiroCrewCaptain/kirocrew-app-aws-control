@@ -31,7 +31,10 @@ from aws_control_backup_retention_helpers import (
 )
 
 from backend import backup, storage
+from kiro_crew.apps import backend_sdk
 from kiro_crew.deploy.engine import AWSError
+from kiro_crew.platform.context import PlatformCompositionError
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 # The shared fixtures, bound here by name so pytest registers them for this module.
 audit = aws_control_backup_retention_helpers.audit
@@ -1159,6 +1162,65 @@ class TestUnauditedAuthorizationFailures:
         # became a RuntimeError, a real credential failure would silently go
         # unaudited again, which is the defect this class exists to pin.
         assert not issubclass(AWSError, RuntimeError)
+
+
+class TestTheSweepsErrorTextIsScrubbedAndNeverRaw:
+    """What a sweep logs and audits from an exception goes through the outbound scrub."""
+
+    def _refused(self, drive, state, monkeypatch, secret: str) -> dict[str, Any]:
+        state(1)
+        drive.rows = _archives(backup.KIND_SNAPSHOT, ["01", "02"])
+        monkeypatch.setattr(
+            backup,
+            "_authorize_upload",
+            lambda *a, **k: (_ for _ in ()).throw(AWSError(f"expired token {secret}")),
+        )
+        return _prune(drive)
+
+    def test_a_credential_in_the_error_is_redacted_before_it_is_logged_or_audited(
+        self, drive, state, audit, monkeypatch, caplog
+    ):
+        secret = github_classic(seed=71)
+        with caplog.at_level(logging.WARNING, logger=backup.logger.name):
+            self._refused(drive, state, monkeypatch, secret)
+        assert [entry["outcome"] for entry in audit] == ["failed"]
+        assert secret not in audit[0]["error"]
+        assert "expired token" in audit[0]["error"]
+        assert secret not in caplog.text
+        assert "expired token" in caplog.text
+
+    @pytest.mark.parametrize(
+        "failure",
+        [PlatformCompositionError("the companion did not compose"), ValueError("scrub broke")],
+        ids=["composition", "other"],
+    )
+    def test_a_scrub_that_cannot_run_writes_the_placeholder_never_the_text(
+        self, drive, state, audit, monkeypatch, caplog, failure
+    ):
+        # These lines are written from handlers whose contract is that a backup
+        # already off the host is never turned into a failure, so the scrub raising
+        # there must not raise out of the sweep -- and the text it could not scrub
+        # must not be written in its place.
+        secret = github_classic(seed=72)
+
+        def _boom(_text: str) -> Any:
+            raise failure
+
+        monkeypatch.setattr(backend_sdk, "scrub_outbound", _boom)
+        with caplog.at_level(logging.WARNING, logger=backup.logger.name):
+            result = self._refused(drive, state, monkeypatch, secret)
+        assert drive.deleted == []
+        assert result["skipped"] == "authorization refused"
+        assert [entry["error"] for entry in audit] == [backup.LOG_WITHHELD_PLACEHOLDER]
+        assert backup.LOG_WITHHELD_PLACEHOLDER in caplog.text
+        assert secret not in caplog.text
+        assert "expired token" not in caplog.text
+
+    def test_the_placeholder_is_the_gateways_own_wording(self):
+        # Vendored, so a log reader sees the same words whichever side withheld a line.
+        from kiro_crew.platform import context
+
+        assert backup.LOG_WITHHELD_PLACEHOLDER == context.LOG_WITHHELD_PLACEHOLDER
 
 
 class TestPartialPurgesAreAuditedWithWhatWasErased:

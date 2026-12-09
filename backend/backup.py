@@ -1279,6 +1279,7 @@ if _typing.TYPE_CHECKING:
         _store_write_time,
         first_linked_ancestor,
         hooks,
+        redact_log_via_context,
         sqlite3,
         state_db_candidates,
         sys,
@@ -1286,9 +1287,9 @@ if _typing.TYPE_CHECKING:
     )
     from .backup_parts.egress_text import (  # noqa: F401
         LABEL_MAX_CHARS,
+        LOG_WITHHELD_PLACEHOLDER,
         _redact_egress,
-        redact_credentials,
-        redact_exfiltration_urls,
+        _redact_log_text,
         sanitize_label,
     )
     from .backup_parts.fingerprints import (  # noqa: F401
@@ -1402,7 +1403,6 @@ if _typing.TYPE_CHECKING:
         _retention_keep_for_sweep,
         _RetentionAuthorizationWithdrawn,
         _RetentionCountWithdrawn,
-        redact_log_via_context,
         retention_keep,
         retention_last_sweep,
         retention_unclaimed,

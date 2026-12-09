@@ -302,9 +302,10 @@ def record_nightly_failure(
         # ``snapshot._safe_name`` makes those PRINTABLE and says so; credential-free is a
         # different job it does not do. So this takes the same pipeline a foreign-authored
         # label takes, at a diagnostic's bound. Control characters go first (they survive
-        # both redactors), the redactors run before the bound (truncating first can cut a
+        # the scrub), the scrub runs before the bound (truncating first can cut a
         # credential mid-token and leave a partial secret the redactor cannot match), and a
-        # non-string or unrenderable message stores empty rather than raising.
+        # non-string or unrenderable message, or one the scrub cannot run over, stores
+        # empty rather than raising.
         "error": sanitize_label(error, limit=FAILURE_ERROR_MAX_CHARS),
     }
 

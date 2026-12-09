@@ -72,7 +72,10 @@ def _safe_field(text: str) -> str:
 
     The profile registry is agent-writable and probe output is verbatim CLI
     stdout/stderr, so every string this module serializes is untrusted text on
-    an output path. Same double pass the app's HTTP error surface uses.
+    an output path. Same outbound scrub the app's HTTP error surface uses
+    (``scrub_outbound``, through the gateway's active policy); it raises when that
+    policy cannot be composed, and the raise is left to the caller, so a field that
+    cannot be scrubbed is never served.
 
     This module is a STAGING point, not an egress boundary: it owns no output.
     The snapshot reaches a client through ``routes.py`` (the module registered as
@@ -83,10 +86,9 @@ def _safe_field(text: str) -> str:
     those safe without either one repeating the pass. It is allowlisted in
     ``NON_EGRESS_REDACTION_MODULES`` on exactly that ground.
     """
-    from ._host import redact
+    from ._host import scrub_outbound
 
-    text = redact(text)
-    return text
+    return scrub_outbound(text).text
 
 
 @dataclass

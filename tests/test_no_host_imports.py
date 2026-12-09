@@ -3,9 +3,9 @@
 The gateway's public surface for an app is the ``AppContext`` its hooks get and the
 structural route records the registry accepts. AWS Control also calls gateway
 functions no App Kit seam provides yet (the AWS CLI chokepoint, the paid-service
-consent gate, the profile registry, the snapshot engine, the credential redactors,
-the sandbox's mask answers, the security event log's internal-read audit;
-PORTING.md lists each). Those are resolved from the running gateway in
+consent gate, the profile registry, the snapshot engine, the conversation export's
+log redaction, the sandbox's mask answers, the security event log's internal-read
+audit; PORTING.md lists each). Those are resolved from the running gateway in
 ``backend/_host.py`` alone, by name through ``importlib``, each with a refusing
 stand-in, so a missing one refuses the work instead of breaking the module load. No
 other backend module may import ``kiro_crew`` in any form or name one of its
@@ -47,6 +47,8 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "JobError",
         "UnknownJobKind",
         "atomic_write",
+        "contains_credential_finding",
+        "contains_exfiltration_url",
         "effective_sandbox_mode",
         "file_lock",
         "first_linked_ancestor",
@@ -54,6 +56,7 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "mkdirs_owner_only",
         "open_lock_file",
         "publish_denied_reason",
+        "scrub_outbound",
     ),
     "kiro_crew.apps.manager": ("app_data_dir",),
     "kiro_crew.apps.seams": (),
@@ -63,19 +66,11 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
     "kiro_crew.deploy": ("engine", "iam", "profiles"),
     "kiro_crew.deploy.engine": ("_checked", "_harden_bucket"),
-    "kiro_crew.deploy.scan": ("is_credential_finding", "scan_content"),
     "kiro_crew.history": ("SESSIONS_DIR_NAME",),
     "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
     "kiro_crew.loop_lock": ("LoopBoundLock",),
     "kiro_crew.platform.context": ("redact_log_via_context",),
     "kiro_crew.sandbox": ("carveout_shadowed_by_foreign_mask", "crew_home_visible_spellings"),
-    "kiro_crew.security": (
-        "redact",
-        "redact_credentials",
-        "redact_exfiltration_urls",
-        "redact_with_findings",
-        "scan_exfiltration_urls",
-    ),
     "kiro_crew.snapshot": ("snapshot_main",),
 }
 

@@ -29,17 +29,18 @@ the app takes from the gateway comes through this file, in two kinds.
 2. **Names read by module** (:data:`HOST_IMPORTS`). The ``kiro_crew.apps.backend_sdk``
    row is the public backend SDK: the error classes the gateway's seams raise
    (``AWSError``, the artifact library's two, the durable-jobs two), the atomic write,
-   the owner-only ``mkdir``, the lock and link helpers, the sandbox tier and the
-   publish governance answer. Each is the gateway's own object or a call-time
-   delegate to it. Every other row is a host function with no App Kit seam yet. The
-   built-in imported them directly, and the app does nothing without them: the AWS CLI
-   chokepoint (``deploy.engine``), the paid-service consent gate
+   the owner-only ``mkdir``, the lock and link helpers, the sandbox tier, the
+   publish governance answer, the outbound scrub (``scrub_outbound``) and the two
+   content checks a Library push must pass. Each is the gateway's own object or a
+   call-time delegate to it. Every other row is a host function with no App Kit seam
+   yet. The built-in imported them directly, and the app does nothing without them:
+   the AWS CLI chokepoint (``deploy.engine``), the paid-service consent gate
    (``aws_consent``), the profile registry, the security event log's internal-read
-   audit (``hooks``), the snapshot the backup archives, the credential redactors and
-   the sandbox's mask answers. They are resolved by name from the running gateway,
-   one at a time, each with a stand-in for a gateway that lacks it. **Every stand-in
-   refuses**: a missing function raises :class:`HostUnavailable`, a missing exception
-   type is a subclass of it, a missing module raises on first use.
+   audit (``hooks``), the snapshot the backup archives, the conversation export's
+   log redaction and the sandbox's mask answers. They are resolved by name from the
+   running gateway, one at a time, each with a stand-in for a gateway that lacks it.
+   **Every stand-in refuses**: a missing function raises :class:`HostUnavailable`, a
+   missing exception type is a subclass of it, a missing module raises on first use.
    :func:`missing` names what this gateway did not provide; ``register_routes``
    then serves only refusals and ``on_startup`` starts nothing (``ctx.health``
    names the gap). PORTING.md lists each surface with the seam it needs.
@@ -251,6 +252,8 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "JobError",
         "UnknownJobKind",
         "atomic_write",
+        "contains_credential_finding",
+        "contains_exfiltration_url",
         "effective_sandbox_mode",
         "file_lock",
         "first_linked_ancestor",
@@ -258,6 +261,7 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "mkdirs_owner_only",
         "open_lock_file",
         "publish_denied_reason",
+        "scrub_outbound",
     ),
     "kiro_crew.apps.manager": ("app_data_dir",),
     "kiro_crew.apps.seams": (),
@@ -267,19 +271,11 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
     "kiro_crew.deploy": ("engine", "iam", "profiles"),
     "kiro_crew.deploy.engine": ("_checked", "_harden_bucket"),
-    "kiro_crew.deploy.scan": ("is_credential_finding", "scan_content"),
     "kiro_crew.history": ("SESSIONS_DIR_NAME",),
     "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
     "kiro_crew.loop_lock": ("LoopBoundLock",),
     "kiro_crew.platform.context": ("redact_log_via_context",),
     "kiro_crew.sandbox": ("carveout_shadowed_by_foreign_mask", "crew_home_visible_spellings"),
-    "kiro_crew.security": (
-        "redact",
-        "redact_credentials",
-        "redact_exfiltration_urls",
-        "redact_with_findings",
-        "scan_exfiltration_urls",
-    ),
     "kiro_crew.snapshot": ("snapshot_main",),
 }
 
