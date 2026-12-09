@@ -225,13 +225,12 @@ def list_pushable(account: str) -> list[dict[str, Any]]:
 
     Names are redacted on the way out: an LLM-authored artifact NAME can
     quote a secret as easily as its body can, and this listing is a display
-    surface (the same both-pass chain the push path applies to metadata).
+    surface (the same outbound scrub the push path applies to metadata).
     """
-    from ._host import redact
+    from ._host import scrub_outbound
 
     def _clean(text: str) -> str:
-        text = redact(text)
-        return text
+        return scrub_outbound(text).text
 
     ledger = read_ledger().get(account, {})
     if not isinstance(ledger, dict):
@@ -276,12 +275,13 @@ def push_artifact(
     # Same discipline deploy-web applies before ITS artifact uploads: a
     # credential-bearing artifact is hard-blocked (the drive is private, but
     # a pushed copy is one presigned share away from anyone), and the
-    # metadata sidecar runs both redaction passes — an LLM-authored name or
-    # description can quote a secret as easily as the body can.
-    from ._host import is_credential_finding, scan_content
-    from ._host import redact, scan_exfiltration_urls
+    # metadata sidecar runs the outbound scrub — an LLM-authored name or
+    # description can quote a secret as easily as the body can. The verdict is
+    # the gateway's pre-publish scan, the one its own deploy path blocks on.
+    from ._host import contains_credential_finding, contains_exfiltration_url
+    from ._host import scrub_outbound
 
-    if any(is_credential_finding(f) for f in scan_content(content)):
+    if contains_credential_finding(content):
         raise ValueError(
             "this artifact contains credential-like content and will not be "
             "uploaded — remove the secret and push again"
@@ -290,15 +290,14 @@ def push_artifact(
     # whatever page context it is embedded in once the pushed copy is shared.
     # The scanner is targeted (heuristic hosts, exemption list) — ordinary links
     # pass; a flagged one blocks the push rather than being silently rewritten.
-    if scan_exfiltration_urls(content):
+    if contains_exfiltration_url(content):
         raise ValueError(
             "this artifact links to a suspicious external endpoint and will "
             "not be uploaded — remove the URL and push again"
         )
 
     def _clean(text: str) -> str:
-        text = redact(text)
-        return text
+        return scrub_outbound(text).text
 
     meta = {
         "slug": artifact.slug,

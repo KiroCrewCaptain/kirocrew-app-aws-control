@@ -74,7 +74,6 @@ from .storage_versions import (
 )
 from ._host import engine
 from ._host import AWSError, _checked
-from ._host import redact_credentials, redact_exfiltration_urls  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
@@ -149,12 +148,11 @@ def list_section(
     def _safe_name(name: str) -> str:
         # Object keys can be authored OUTSIDE this app (console uploads,
         # other tools): a key embedding a credential or beacon URL must not
-        # reach the dashboard verbatim. Same double-pass discipline as every
-        # other egress surface.
-        from ._host import redact
+        # reach the dashboard verbatim. Same outbound scrub as every other
+        # egress surface.
+        from ._host import scrub_outbound
 
-        name = redact(name)
-        return name
+        return scrub_outbound(name).text
 
     files = [
         {
@@ -1108,10 +1106,9 @@ def search_keys(
     """
 
     def _safe_name(name: str) -> str:
-        from ._host import redact
+        from ._host import scrub_outbound
 
-        name = redact(name)
-        return name
+        return scrub_outbound(name).text
 
     prefix = SECTION_PREFIXES[section]
     needle = query.lower()

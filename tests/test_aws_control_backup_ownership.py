@@ -455,12 +455,15 @@ class TestListRemoteBackups:
         # is exactly that shape. If a redactor ever rewrote one, the id would stop
         # matching and another install's archives would read as absent: the drive
         # would look unshared. Pin the property the parse depends on.
+        from kiro_crew.apps.backend_sdk import scrub_outbound
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
         for candidate in (backup.install_identity()["id"], "a" * 32, f"{7:032x}"):
             name, _ = redact_credentials(candidate)
             name, _ = redact_exfiltration_urls(name)
             assert name == candidate
+            # The pass `list_section` runs on each name.
+            assert scrub_outbound(candidate).text == candidate
 
 
 # install identity — the id that decides, and the label that only displays
@@ -560,6 +563,21 @@ class TestLabelIsDisplayOnly:
         secret = github_classic(seed=24)
         leaked = backup.sanitize_label(f"key {secret} here")
         assert secret not in leaked
+
+    def test_a_label_the_scrub_cannot_run_over_answers_its_fallback(self, monkeypatch):
+        # The scrub raises when the gateway's policy cannot be composed. A label it
+        # could not run over is neither rendered nor published, and the callers (a
+        # failure being recorded, a listing being rendered) are not made to raise.
+        from kiro_crew.apps import backend_sdk
+
+        secret = github_classic(seed=25)
+
+        def _boom(_text: str) -> str:
+            raise RuntimeError("scrub broke")
+
+        monkeypatch.setattr(backend_sdk, "scrub_outbound", _boom)
+        assert backup.sanitize_label(f"key {secret} here") == ""
+        assert backup.sanitize_label(f"key {secret}", fallback="install-abcd") == "install-abcd"
 
     def test_a_published_label_cannot_make_a_foreign_archive_restorable(self):
         # The whole point of the id/label split. A label is a string an install

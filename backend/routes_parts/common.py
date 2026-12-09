@@ -353,13 +353,14 @@ def _safe_error(exc: BaseException) -> str:
     AWS CLI stderr is engine-trimmed but still echoes what the CLI printed —
     a failed call can quote back a ``credential_process`` command line, an
     SSO URL, or an endpoint override carrying inline credentials — so every
-    outbound error runs BOTH passes: credentials, then exfiltration URLs.
-    Same chain the deploy handlers apply at their own boundary.
+    outbound error runs the gateway's outbound scrub (``scrub_outbound``):
+    credentials and the credential values in URLs, through the active policy.
+    It raises when that policy cannot be composed, and the raise is left to the
+    handler, so an error that cannot be scrubbed is never put in a body.
     """
-    from .._host import redact
+    from .._host import scrub_outbound
 
-    text = redact(str(exc))
-    return text
+    return scrub_outbound(str(exc)).text
 
 
 def _aws_failed(exc: AWSError) -> web.Response:
