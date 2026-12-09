@@ -84,8 +84,9 @@ def deny_insecure_transport_statement(bucket: str, partition: str = "aws") -> di
     }
 
 
-#: What :func:`trimmed_stderr` answers in place of stderr the scrub could not run over:
-#: the gateway's own wording for that state
+#: What :func:`trimmed_stderr` answers in place of stderr the scrub could not run over,
+#: and what a route's log-only error line carries in its place
+#: (``routes_parts.common._log_safe_error``): the gateway's own wording for that state
 #: (``kiro_crew.platform.context.LOG_WITHHELD_PLACEHOLDER``), the same words the backup
 #: engine's log lines carry, so a reader sees one phrase whichever side withheld a text.
 STDERR_WITHHELD = "<withheld: redaction unavailable>"

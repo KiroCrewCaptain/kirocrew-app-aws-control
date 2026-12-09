@@ -26,7 +26,10 @@ from aws_control_routes_helpers import (
 )
 
 from backend import routes as routes_mod
+from kiro_crew.apps import backend_sdk
 from kiro_crew.deploy.engine import AWSError
+from kiro_crew.platform.context import LOG_WITHHELD_PLACEHOLDER, PlatformCompositionError
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 # ---------------------------------------------------------------------------
 # Drive folder create
@@ -493,6 +496,51 @@ class TestSharesListForget:
         # Swallowing the reason entirely would leave an operator with a section
         # that silently stopped checking, so it is asserted where it now lives.
         assert "Throttling" in caplog.text
+
+    @pytest.mark.parametrize(
+        "failure",
+        [PlatformCompositionError("the companion did not compose"), ValueError("scrub broke")],
+        ids=["composition", "other"],
+    )
+    def test_an_unreadable_drive_whose_reason_cannot_be_scrubbed_still_renders(
+        self, monkeypatch, caplog, failure
+    ):
+        # The reason is only logged, so a scrub that cannot run must not turn this
+        # degrading render into an uncoded 500, and the text it could not scrub
+        # must not be logged in its place.
+        secret = github_classic(seed=75)
+
+        def _boom(_text: str) -> object:
+            raise failure
+
+        monkeypatch.setattr(backend_sdk, "scrub_outbound", _boom)
+        handlers = _registered()
+        entries = [{"id": "sh-1", "section": "drive", "key": "a.txt"}]
+        p1, p2, p3 = _enabled_owner_env()
+        with (
+            p1,
+            p2,
+            p3,
+            _consent_ok(),
+            _drive_found(),
+            caplog.at_level(logging.INFO, logger=routes_mod.logger.name),
+            mock.patch.object(routes_mod.shares_mod, "list_shares", return_value=entries),
+            mock.patch.object(
+                routes_mod.storage_mod,
+                "list_object_keys",
+                side_effect=AWSError(f"ThrottlingException {secret}"),
+            ),
+        ):
+            resp = asyncio.run(
+                handlers[("GET", "/shares")](  # type: ignore[operator]
+                    _request("GET", f"/shares?account={ACCOUNT}")
+                )
+            )
+        assert resp.status == 200
+        assert _payload(resp) == {"shares": entries, "checked": False}
+        assert LOG_WITHHELD_PLACEHOLDER in caplog.text
+        assert secret not in caplog.text
+        assert "Throttling" not in caplog.text
 
     def test_an_account_with_no_drive_still_renders_its_rows(self, caplog):
         handlers = _registered()

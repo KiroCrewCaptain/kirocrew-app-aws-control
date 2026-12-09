@@ -20,7 +20,9 @@ surface stays the single writer.
 
 Probe results are cached in-process (:data:`_PROBE_TTL_SECS`) because the
 page re-renders far more often than credentials change state; ``refresh=1``
-bypasses the cache for the explicit "check again" click.
+bypasses the cache for the explicit "check again" click. The cache saves the
+probes, never the grant: a cached snapshot is served only after the gateway
+answers one more registry read, so a withdrawn ``awsProfiles.read`` refuses at once.
 """
 
 from __future__ import annotations
@@ -361,18 +363,45 @@ async def _build_snapshot(*, refresh: bool = False) -> dict[str, Any]:
     }
 
 
+def _confirm_registry_grant() -> None:
+    """Ask the gateway for the key registry again, raising what it refuses with.
+
+    The snapshot is built from ``ctx.aws_profiles``' registry, which the gateway hands
+    over only while the owner's ``awsProfiles.read`` grant holds, and it re-reads that
+    grant on every call. A cached snapshot carries no such check, so serving one on the
+    cache's word alone would keep showing the rows for up to :data:`_PROBE_TTL_SECS`
+    after the owner withdrew the grant. The same call the build starts with is the
+    check: a refusal raises here exactly as it would at the start of an uncached build.
+
+    The answer is discarded. The call is a local registry read and one audit row; the
+    probe sweep (one AWS CLI run per profile, plus the classification reads) is what
+    the cache exists to avoid, and it is not repeated. Blocking.
+    """
+    aws_profiles().registry()
+
+
 async def list_accounts(*, refresh: bool = False) -> dict[str, Any]:
     """The aggregated account snapshot, cached for :data:`_PROBE_TTL_SECS`.
 
     The lock makes concurrent first-loads coalesce into one probe sweep
     instead of forking one sweep per open tab.
+
+    A cached snapshot is served only after :func:`_confirm_registry_grant`: a
+    withdrawn grant refuses at once, with the refusal an uncached read gives, and
+    the snapshot is dropped so the sync reader stops serving it too.
     """
     global _snapshot, _snapshot_at
     async with _snapshot_lock:
-        fresh = _snapshot is not None and (time.monotonic() - _snapshot_at) < _PROBE_TTL_SECS
-        if fresh and not refresh:
-            assert _snapshot is not None
-            return _snapshot
+        cached = _snapshot
+        age = time.monotonic() - _snapshot_at
+        if cached is not None and age < _PROBE_TTL_SECS and not refresh:
+            try:
+                await asyncio.to_thread(_confirm_registry_grant)
+            except Exception:
+                # Raised on, as an uncached build raises from the same call.
+                invalidate_cache()
+                raise
+            return cached
         snapshot = await _build_snapshot(refresh=refresh)
         _snapshot = snapshot
         _snapshot_at = time.monotonic()
@@ -517,6 +546,11 @@ def resolve_account_profile_cached(account: str) -> tuple[str, str] | None:
     In practice the owner-driven path has just warmed it — the route's
     pre-flight awaits :func:`resolve_account_profile` before starting the run.
 
+    A warm snapshot is served only after :func:`_confirm_registry_grant`, called
+    directly because this runs on a worker thread. When the gateway refuses, the
+    snapshot is dropped and this answers None, as it does with no snapshot at all:
+    a withdrawn ``awsProfiles.read`` grant stops the cache here too, at once.
+
     Staleness cannot cause a WRONG-ACCOUNT operation: every caller re-verifies
     the live account with ``sts:GetCallerIdentity`` through the package's sync
     chokepoint immediately before it acts (see ``backup._authorize_upload``).
@@ -526,11 +560,17 @@ def resolve_account_profile_cached(account: str) -> tuple[str, str] | None:
     snapshot = _snapshot
     if snapshot is None or (time.monotonic() - _snapshot_at) >= _PROBE_TTL_SECS:
         return None
+    try:
+        _confirm_registry_grant()
+    except Exception:  # noqa: BLE001 - any refusal reads as "no snapshot"
+        logger.info("aws-control: the key registry refused a read; the account snapshot is dropped")
+        invalidate_cache()
+        return None
     return _pick_profile(snapshot, account)
 
 
 def invalidate_cache() -> None:
-    """Drop the snapshot (tests, and any future registry-mutation hook)."""
+    """Drop the snapshot: after a registry edit, and when the gateway refuses a read."""
     global _snapshot, _snapshot_at
     _snapshot = None
     _snapshot_at = 0.0

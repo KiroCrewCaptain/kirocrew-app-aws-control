@@ -686,6 +686,36 @@ class TestLibrary:
         assert _payload(resp)["code"] == "invalid_slug"
         push.assert_not_called()
 
+    @pytest.mark.parametrize("slug", ["a/b", "..", "Upper", "-art", "art 1", "art-1\n", "a" * 81])
+    def test_push_refuses_a_malformed_slug_with_a_coded_400(self, slug):
+        # The read refuses a malformed slug with the store's validation error,
+        # which none of the push's arms answer, so without the shape check first
+        # the push ended in an uncoded 500. ``push_artifact`` is the real one here,
+        # reading through the gateway's own ``ctx.artifact_library``.
+        handlers = _registered()
+        p1, p2, p3 = _enabled_owner_env()
+        req = _request("POST", f"/library/{ACCOUNT}/push", match_info={"account": ACCOUNT})
+        req.json = AsyncMock(return_value={"slug": slug})  # type: ignore[method-assign]
+        with (
+            p1,
+            p2,
+            p3,
+            _consent_ok(),
+            _drive_found(),
+            mock.patch.object(routes_mod, "publish_denied_reason", return_value=""),
+            mock.patch.object(
+                routes_mod.library_mod,
+                "push_artifact",
+                wraps=routes_mod.library_mod.push_artifact,
+            ) as push,
+        ):
+            resp = asyncio.run(
+                handlers[("POST", "/library/{account}/push")](req)  # type: ignore[operator]
+            )
+        assert resp.status == 400
+        assert _payload(resp)["code"] == "invalid_slug"
+        push.assert_not_called()
+
     def test_push_404s_an_unknown_artifact(self):
         from kiro_crew.artifacts import ArtifactNotFoundError
 

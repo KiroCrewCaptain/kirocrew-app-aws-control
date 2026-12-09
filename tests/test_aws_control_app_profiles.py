@@ -665,6 +665,90 @@ class TestARefusedGrantTouchesNothing:
         assert outcomes == [("profiles_register", "refused")]
 
 
+class TestAWithdrawnGrantStopsTheCachedSnapshot:
+    """The account snapshot is cached for five minutes to save the probe sweep, and the
+    owner can withdraw the ``awsProfiles.read`` grant it was built under inside that
+    window. The next read asks the gateway again and answers as an uncached read does,
+    and the snapshot is dropped, so neither reader serves its rows again."""
+
+    _REGISTRY = {
+        "version": 2,
+        "profiles": [{"name": "alpha", "region": "us-east-1", "account": ACCOUNT}],
+        "default": "alpha",
+    }
+
+    def _accounts(self, probe: AsyncMock):
+        """``GET /accounts`` (no refresh) over a one-profile registry, and its reader."""
+        handlers = _registered()
+        with (
+            mock.patch.object(routes_mod, "is_app_enabled", return_value=True),
+            mock.patch.object(routes_mod, "_owner_refusal", AsyncMock(return_value=None)),
+            mock.patch.object(
+                deploy_profiles, "load_registry", return_value=self._REGISTRY
+            ) as load,
+            mock.patch.object(aws_consent, "probe_identity", probe),
+            mock.patch.object(
+                routes_mod.accounts_mod,
+                "classify_profile",
+                AsyncMock(return_value=routes_mod.accounts_mod.KIND_OTHER),
+            ),
+        ):
+            resp = asyncio.run(
+                handlers[("GET", "/accounts")](  # type: ignore[operator]
+                    _request("GET", "/accounts")
+                )
+            )
+        return resp, load
+
+    @staticmethod
+    def _probe() -> AsyncMock:
+        return AsyncMock(return_value=aws_consent.Identity(ok=True, account=ACCOUNT))
+
+    def test_the_next_read_refuses_as_an_uncached_read_does(self):
+        probe = self._probe()
+        warm, _ = self._accounts(probe)
+        assert warm.status == 200
+        assert [row["account"] for row in _payload(warm)["accounts"]] == [ACCOUNT]
+        assert probe.await_count == 1
+
+        with host_data_granted(refusal="not_approved"):
+            cached, cached_load = self._accounts(probe)
+        assert cached.status == 403
+        assert _payload(cached)["code"] == "not_approved"
+        # Refused before the registry was read, and the sweep did not run again.
+        cached_load.assert_not_called()
+        assert probe.await_count == 1
+        # Dropped, not only withheld: with the grant back in place, the worker-thread
+        # reader finds no snapshot to serve.
+        assert routes_mod.accounts_mod.resolve_account_profile_cached(ACCOUNT) is None
+
+        # So the next refused read is an uncached one, and it answers the same.
+        with host_data_granted(refusal="not_approved"):
+            uncached, _ = self._accounts(probe)
+        assert (cached.status, _payload(cached)) == (uncached.status, _payload(uncached))
+        assert probe.await_count == 1
+
+    def test_a_held_grant_still_serves_the_cached_snapshot(self):
+        # The check asks the gateway once more; it does not repeat the sweep.
+        probe = self._probe()
+        first, _ = self._accounts(probe)
+        second, load = self._accounts(probe)
+        assert second.status == 200
+        assert _payload(second)["accounts"] == _payload(first)["accounts"]
+        assert probe.await_count == 1
+        load.assert_called_once()
+
+    def test_the_worker_thread_reader_refuses_and_drops_it_too(self):
+        warm, _ = self._accounts(self._probe())
+        assert warm.status == 200
+        accounts = routes_mod.accounts_mod
+        assert accounts.resolve_account_profile_cached(ACCOUNT) == ("alpha", "us-east-1")
+        with host_data_granted(refusal="not_enabled"):
+            assert accounts.resolve_account_profile_cached(ACCOUNT) is None
+        # The grant back in place, the snapshot is still gone: the refusal dropped it.
+        assert accounts.resolve_account_profile_cached(ACCOUNT) is None
+
+
 class TestRegisterThroughTheGateway:
     """What the gateway's ``add`` changes about registration, pinned."""
 

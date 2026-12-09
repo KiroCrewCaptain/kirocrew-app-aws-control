@@ -234,8 +234,12 @@ async def _handle_library_push(request: web.Request) -> web.Response:
         return denied
     body = await _body(request)
     slug = str(body.get("slug", ""))
-    if not slug:
-        return _bad_request("slug required", "invalid_slug")
+    # The store's own shape check (``ctx.artifact_library.is_slug``, which reads
+    # nothing), asked before the read: the read refuses a malformed slug with the
+    # store's validation error, which no arm below answers, so the push would end
+    # in an uncoded 500. The empty slug is one of the shapes it refuses.
+    if not library_mod.valid_slug(slug):
+        return _bad_request("slug must be an artifact slug", "invalid_slug")
     from .._host import ArtifactNotFoundError
 
     try:

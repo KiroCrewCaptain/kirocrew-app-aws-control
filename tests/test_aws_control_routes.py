@@ -54,7 +54,9 @@ from aws_control_routes_helpers import (
 )
 
 from backend import routes as routes_mod
+from kiro_crew.apps import backend_sdk
 from kiro_crew.deploy.engine import AWSError
+from kiro_crew.platform.context import LOG_WITHHELD_PLACEHOLDER, PlatformCompositionError
 from kiro_crew.testing.synthetic_credentials import aws_secret, github_classic
 from kiro_crew.testing.wait import until_parked
 
@@ -62,6 +64,22 @@ from kiro_crew.testing.wait import until_parked
 # token with a valid checksum. An AWS key ID would stay visible as an identifier.
 _AWS_SECRET = aws_secret(seed=51)
 _GITHUB_TOKEN = github_classic(seed=52)
+
+#: A scrub that cannot run: its policy did not compose, or it failed any other way.
+_SCRUB_FAILURES = pytest.mark.parametrize(
+    "failure",
+    [PlatformCompositionError("the companion did not compose"), ValueError("scrub broke")],
+    ids=["composition", "other"],
+)
+
+
+def _scrub_raises(monkeypatch: pytest.MonkeyPatch, failure: Exception) -> None:
+    """Make the backend SDK's outbound scrub raise *failure* on every call."""
+
+    def _boom(_text: str) -> object:
+        raise failure
+
+    monkeypatch.setattr(backend_sdk, "scrub_outbound", _boom)
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -707,6 +725,25 @@ class TestDrivePreview:
             assert "staging root" not in body["error"]
             assert "denied" not in body["error"]
 
+    @_SCRUB_FAILURES
+    def test_a_staging_refusal_stays_coded_when_its_text_cannot_be_scrubbed(
+        self, monkeypatch, caplog, failure
+    ):
+        # The warning is the only place the refusal's text goes, so a scrub that
+        # cannot run must not turn the coded 500 into an uncoded one, and the text
+        # it could not scrub must not be logged in its place.
+        secret = github_classic(seed=73)
+        _scrub_raises(monkeypatch, failure)
+        with caplog.at_level(logging.WARNING, logger=routes_mod.logger.name):
+            resp, _ = self._call(head=OSError(13, f"denied {secret}"))
+        assert resp.status == 500
+        body = _payload(resp)
+        assert body["code"] == "preview_staging_failed"
+        assert secret not in json.dumps(body)
+        assert LOG_WITHHELD_PLACEHOLDER in caplog.text
+        assert secret not in caplog.text
+        assert "denied" not in caplog.text
+
     def test_preview_rejects_an_invalid_key(self):
         handlers = _registered()
         p1, p2, p3 = _enabled_owner_env()
@@ -850,6 +887,32 @@ class TestDriveUpload:
         # Tried once per process: a denied profile is not asked again on every upload.
         self._run([b"again"])
         self.ensure_tls.assert_called_once()
+
+    @_SCRUB_FAILURES
+    def test_a_tls_policy_failure_that_cannot_be_scrubbed_still_completes_the_upload(
+        self, monkeypatch, caplog, failure
+    ):
+        # The TLS-policy line is logged after the put succeeded. A scrub that cannot
+        # run must not raise past the success audit into an uncoded 500, and the
+        # text it could not scrub must not be logged in its place.
+        secret = github_classic(seed=74)
+        self.ensure_tls.side_effect = AWSError(f"AccessDenied {secret}")
+        _scrub_raises(monkeypatch, failure)
+        with (
+            caplog.at_level(logging.WARNING, logger=routes_mod.logger.name),
+            mock.patch.object(routes_mod, "_audit") as audit,
+        ):
+            resp, put = self._run([b"hello"])
+        assert resp.status == 200
+        assert _payload(resp) == {"uploaded": True, "key": "f.bin", "bytes": 5}
+        put.assert_called_once()
+        self.ensure_tls.assert_called_once()
+        assert [(call.args[0], call.args[2]) for call in audit.call_args_list] == [
+            ("drive_upload", "success")
+        ]
+        assert LOG_WITHHELD_PLACEHOLDER in caplog.text
+        assert secret not in caplog.text
+        assert "AccessDenied" not in caplog.text
 
     def _run(self, chunks, *, key="f.bin", app_enabled_recheck=True, consent_recheck=True):
         handlers = _registered()
