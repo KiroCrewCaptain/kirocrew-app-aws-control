@@ -31,6 +31,7 @@ from aws_control_app_helpers import (  # noqa: F401 -- fixtures are used by name
 from kiro_crew.testing.synthetic_credentials import github_classic
 
 from kiro_crew import aws_consent
+from kiro_crew.deploy import profiles as deploy_profiles
 from kiro_crew.deploy.engine import AWSError
 from backend import accounts as accounts_mod
 from backend import routes as routes_mod
@@ -109,7 +110,7 @@ def _snapshot_of(
         return identities[profile]
 
     with (
-        mock.patch.object(accounts_mod.deploy_profiles, "load_registry", return_value=registry),
+        mock.patch.object(deploy_profiles, "load_registry", return_value=registry),
         mock.patch.object(accounts_mod.aws_consent, "probe_identity", side_effect=probe),
         mock.patch.object(accounts_mod, "classify_profile", AsyncMock(return_value=kind)),
     ):
@@ -186,7 +187,7 @@ class TestAggregation:
             return _identity(True, account="1")
 
         with (
-            mock.patch.object(accounts_mod.deploy_profiles, "load_registry", return_value=registry),
+            mock.patch.object(deploy_profiles, "load_registry", return_value=registry),
             mock.patch.object(accounts_mod.aws_consent, "probe_identity", side_effect=probe),
             mock.patch.object(
                 accounts_mod, "classify_profile", AsyncMock(return_value=accounts_mod.KIND_OTHER)

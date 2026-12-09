@@ -59,7 +59,7 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew.apps.seams": (),
     "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
-    "kiro_crew.deploy": ("engine", "profiles"),
+    "kiro_crew.deploy": ("engine",),
     "kiro_crew.deploy.engine": ("_checked", "_harden_bucket"),
     "kiro_crew.history": ("SESSIONS_DIR_NAME",),
     "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),

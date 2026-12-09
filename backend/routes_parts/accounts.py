@@ -8,7 +8,6 @@ import os
 
 from aiohttp import web
 
-from .._host import aws_consent
 from .._host import aws_profiles
 from .. import accounts as accounts_mod
 from .. import backup as backup_mod

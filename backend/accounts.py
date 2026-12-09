@@ -34,7 +34,6 @@ from typing import Any
 from ._host import aws_consent
 from ._host import aws_profiles
 from ._host import engine
-from ._host import profiles as deploy_profiles
 from .aws_values import DEFAULT_REGION, PROFILE_RE, REGION_RE, now_iso
 from .loop_lock import LoopBoundLock
 
