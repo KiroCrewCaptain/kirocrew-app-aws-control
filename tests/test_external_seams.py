@@ -12,8 +12,8 @@
   dropped (the host namespaces the operation itself).
 * The data directory is ``ctx.data_dir``; before a context is bound it is refused,
   never computed by the app.
-* ``on_startup`` registers the two core seams this app provides, and does
-  nothing on a host that lacks what the app needs.
+* ``on_startup`` registers the one core seam this app provides (the account
+  policy), and does nothing on a host that lacks what the app needs.
 * The page's consent card calls Kiro Crew's own ``/api/aws/consent``, declared as an
   exact entry; the app serves no consent route of its own.
 * The key registry and the artifact library are read and edited through
@@ -185,10 +185,10 @@ class TestJobsAndAudit:
 
 
 class TestStartup:
-    def test_on_startup_registers_the_two_core_seams(self, bound_ctx):
+    def test_on_startup_registers_the_account_policy_seam(self, bound_ctx):
         registered: list[tuple] = []
-        # The registry still names transfer_staging, as the pinned Kiro Crew's does;
-        # no core caller asks it, so the app registers no provider for it.
+        # The registry still names crew_runtime and transfer_staging, as Kiro Crew's
+        # does; no core caller asks either, so the app registers no provider for them.
         fake = SimpleNamespace(
             SEAM_CREW_RUNTIME="crew_runtime",
             SEAM_AWS_ACCOUNT_POLICY="aws_account_policy",
@@ -209,11 +209,8 @@ class TestStartup:
 
         asyncio.run(_drive())
         assert [(s, a) for s, a, _p in registered] == [
-            ("crew_runtime", "aws-control"),
             ("aws_account_policy", "aws-control"),
         ]
-        assert registered[0][2].runtime_dir == seams.CREW_RUNTIME_DIR
-        assert (seams.CREW_RUNTIME_DIR / "Dockerfile").is_file()
 
     def test_a_seam_another_app_holds_is_reported_not_raised(self, bound_ctx):
         def _refuse(seam, app, provider):
@@ -226,7 +223,7 @@ class TestStartup:
             register=_refuse,
         )
         problems = seams.register(fake)
-        assert len(problems) == 2 and "already provided" in problems[0]
+        assert len(problems) == 1 and "already provided" in problems[0]
 
     def test_on_startup_on_a_host_without_the_seams_starts_nothing(self):
         ctx = harness.make_ctx(sdk_level=1)
@@ -241,13 +238,12 @@ class TestStartup:
         asyncio.run(_drive())
         assert ctx.health.status == "degraded"
 
-    def test_the_crew_bundle_is_kiro_crews_not_this_trees(self):
-        """The bundle and its digest come from Kiro Crew's ``kirocrew crew-bundle``: this
-        tree ships no builder copy, and the runtime provider answers its directory only."""
-        provider = seams.PROVIDERS["SEAM_CREW_RUNTIME"]
-        assert provider.runtime_dir == seams.CREW_RUNTIME_DIR
-        assert not hasattr(provider, "bundle_digest")
-        assert not (seams.APP_ROOT / "crew" / "packaging").exists()
+    def test_the_crew_image_is_kiro_crews_not_this_trees(self):
+        """The crew container runtime, its image producers, its suite and the crew bundle
+        are Kiro Crew's (``kiro_crew.crew_image``, ``kirocrew crew-bundle``): this tree
+        ships no copy of any of them, and no provider answers ``crew_runtime``."""
+        assert "SEAM_CREW_RUNTIME" not in seams.PROVIDERS
+        assert not list((Path(__file__).resolve().parents[1] / "crew").rglob("*.py"))
 
 
 class TestConsentCard:

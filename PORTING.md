@@ -45,6 +45,7 @@ change):
 | kirodotdev/KiroCrew#47614: the container suite's collection-floor comment names the repository test that pins the margin's derivation by its real name, `test_the_margin_is_smaller_than_the_smallest_module` (comment only, no behaviour change) | `crew/runtime/container_tests/conftest.py` |
 | kirodotdev/KiroCrew#48154 (tests only): the two Library ledger timing tests advance a `ManualClock` installed on `backend.library` by 1.1 seconds instead of sleeping 1.1 seconds, so the stamp order they check no longer waits on the wall clock | `tests/test_aws_control_library.py` |
 | kirodotdev/KiroCrew#42435 (tests only): the retention setting's docstring check also accepts the "NO console renderer ships" sentence with its indentation stripped, as CPython 3.13 and later compile a docstring | `tests/test_aws_control_backup_retention_setting.py` |
+| kirodotdev/KiroCrew#49967: the crew container runtime, its image producers and planner, and the container suite leave the wheel copy for Kiro Crew's own `src/kiro_crew/crew_image/` (`runtime/`, `scripts/`, `runtime/container_tests/`), and the MicroVM lane builds from `kiro_crew.crew_image.RUNTIME_DIR` without asking the `crew_runtime` seam. So the whole `crew/` tree leaves the app, `backend/seams.py` drops the `crew_runtime` provider, and the crew container CI job goes; the account policy provider is unchanged. Every file `crew/` held is at the same relative path in Kiro Crew's tree at that merge (`fbebfe841b47331c24148cd7531c857926fd8ee3`), with the same content apart from path wording in comments, this repository's MicroVM template path fix, and the `signal` entry of kirodotdev/KiroCrew#21633 above, which landed here first and is still open there. The image is no longer built from this tree, so that entry reaches it when that pull request lands in Kiro Crew | `crew/` (deleted), `backend/seams.py`, `backend/hooks.py`, `conftest.py`, `tests/conftest.py`, `tests/test_external_seams.py`, `tests/test_no_host_imports.py`, `tests/test_aws_control_backup_composition_contract_patch_guards.py`, `.github/workflows/ci.yml`, `.gitignore`, `README.md` |
 
 A fix released here bumps the patch version, so an installed copy shows the update.
 
@@ -96,7 +97,6 @@ A fix released here bumps the patch version, so an installed copy shows the upda
   drive folder per account), the `['aws-control', ...]` query keys, and the
   `awsControl.selectedAccount` and view-mode `localStorage` keys, so a reader lands
   where they left the built-in.
-- The `crew/` tree byte for byte, apart from two test path fixes (below).
 
 ## What changed, and why
 
@@ -108,7 +108,7 @@ A fix released here bumps the patch version, so an installed copy shows the upda
 | `is_owner_dashboard_request` + `_owner_denial_response` (private dashboard handlers) | `ctx.require_owner(request, "access")` (level 1) | The host's own owner gate, with the same predicate. App tokens are still refused. The refusal is the host's: a 403 with code `owner_only` (the built-in said `dashboard_owner_required`; the page never branched on it), or a 401 for a stale pre-owner session. |
 | `job_sdk.get_sdk("aws-control")` | `ctx.job` of the context bound on the latest enable | `permissions.jobs` (unchanged) is what puts it on the context. A re-enable rebinds, so the nightly loop picks up the fresh SDK as before. |
 | `sel().log_api_access(caller=..., operation="aws_control.<op>", source=...)` | `ctx.audit.record("<op>", outcome, resources=..., error=...)` | The level-0 audit seam. Rows read caller `app:aws-control`, operation `aws-control.<op>`. The built-in's `caller` (`dashboard-owner` vs `aws-control-nightly`) has no field on the seam and is not recorded (gap 6). |
-| `seams.py` registering three core seams on core's first lookup | `backend/seams.py`, registered by `on_startup` through the host's `kiro_crew.apps.seams.register` under the same id; `crew_runtime` and `aws_account_policy` only | The path that module documents for an installed app. The id is the manifest name, so an adopted copy replaces the built-in's providers rather than colliding with them. A refusal is reported in `ctx.health`, never raised. The third, `transfer_staging`, has no provider here: no core caller asks it, because core cuts its own staging directory. |
+| `seams.py` registering three core seams on core's first lookup | `backend/seams.py`, registered by `on_startup` through the host's `kiro_crew.apps.seams.register` under the same id; `aws_account_policy` only | The path that module documents for an installed app. The id is the manifest name, so an adopted copy replaces the built-in's providers rather than colliding with them. A refusal is reported in `ctx.health`, never raised. `crew_runtime` and `transfer_staging` have no provider here: no core caller asks either, because the crew container runtime ships with Kiro Crew (`kiro_crew.crew_image`) and core cuts its own staging directory. |
 | `app_data_dir("aws-control")` (private `apps.manager`), also before any hook ran | `ctx.data_dir` of the bound context, through `_host.app_data_dir`; refused with `HostUnavailable` before a context is bound | Every read is inside a route or a hook, after the context is bound, so the app never computes the directory itself. |
 | The owner denial's log line and audit row naming the caller's app (`request["app"]`) | Neither names it | The app reads no private request key. The host's own owner gate still audits the denial, with the user named; the app claim is not in that row yet, and a separate core change adds it. |
 | `from kiro_crew.apps.builtins.aws_control.backend.X import ...` | `from .X import ...` / `from ..X import ...` | Hook files load into a synthetic package; relative imports are the documented form. |
@@ -151,13 +151,8 @@ with a refusing stand-in when the gateway lacks it.
 | `kiro_crew.identity_stores`, `kiro_crew.config.paths`, `kiro_crew.history` | `_store_write_time`, `state_db_candidates`; `data_home`, `kiro_sessions_dir`; `SESSIONS_DIR_NAME` | Where the sessions archive finds the transcripts and conversation stores | The backup seam |
 | `kiro_crew.sandbox` | `carveout_shadowed_by_foreign_mask`, `crew_home_visible_spellings` | Whether a backed-up path is masked from agents, so a restore never writes where an agent can read | A sandbox-policy read seam |
 | `kiro_crew.platform.context` | `redact_log_via_context` | The log redaction of the sessions archive's conversation export | The host-exports seam (`ctx.host_exports.sessions`), which takes the conversation reads and their log lines with it |
-| `kiro_crew.apps.seams` | module | The registry the two core seams are registered on | (public by documentation; private by module path) |
+| `kiro_crew.apps.seams` | module | The registry the account policy seam is registered on | (public by documentation; private by module path) |
 | `kiro_crew.platform_compat`, `kiro_crew._sqlite_compat` | module; `sqlite3` | The staging cutter's pin and chmod helpers and the archive inputs' no-reparse reads (`platform_compat` as a module), and the SQLite module the sessions archive reads kiro-cli's stores with | The staging cutter goes with `ctx.aws_cli.staging`, the store reads with `ctx.host_exports`; the rest the backend SDK names |
-
-`crew/` is not in the table. Its runtime (`crew/runtime/container/`) is the container
-image's own program and imports Kiro Crew as a library on purpose, as it did in the
-wheel. The bundle that image copies in is written by Kiro Crew's own `kirocrew
-crew-bundle`; this repository carries no bundle builder.
 
 ### Copied from Kiro Crew
 
@@ -176,17 +171,6 @@ same inputs (the stderr trim apart, as its row says). When that test fails, Kiro
 | `backend/_facade_mirror.py` | `_facade_mirror`, the same code below the module docstring |
 | `backend/loop_lock.py` | `loop_lock.LoopBoundLock`, apart from one warning's wording |
 | `backend/body_numbers.py` | `dashboard.body_numbers.body_int` |
-
-## The crew tree
-
-`crew/runtime/` is the Docker build context the remote-crew images are built from. Kiro
-Crew's MicroVM lane reaches it through the `crew_runtime` seam this app registers, so
-after adoption the image is built from this repository's copy. The bundle the image
-copies in, and the digest its cache keys on, are Kiro Crew's: `kirocrew crew-bundle`
-(`kiro_crew.crew_packaging`) writes the bundle, and the lane takes the digest from that
-builder, so the provider answers `runtime_dir` only. One test file changed:
-`crew/runtime/container_tests/test_microvm_guest_hardening.py` reads the MicroVM base
-template from the installed `kiro_crew` package instead of a sibling path.
 
 ## UI
 
@@ -218,14 +202,13 @@ the page imported is replaced under `ui/src/host/`:
 | `test/test_aws_control_*.py` (29 files) and their helpers | `tests/` | Imports moved to `backend.*`; the route-table builders read `register_routes(ctx)` records (`tests/harness.py`); patches of `is_owner_dashboard_request` patch `_owner_refusal`; the owner refusal asserts `owner_only`; the hook tests start with a context at `_host.REQUIRED_SDK_LEVEL`; the composition guards scan this repository's layout. |
 | `test/test_core_aws_control_decoupling.py` | (stays in Kiro Crew) | It checks that core does not import the app. |
 | `src/.../aws_control/tests/test_aws_control_windows.py` | `tests/test_aws_control_windows.py` | Reads this repository's manifest; the discovery case serializes the parsed manifest instead of built-in discovery. |
-| `crew/runtime/container_tests/` | same path | The path fix above. The container suite runs in its own CI job with the image's dependencies and `CREW_CONTAINER_TESTS_REQUIRED=1`, as Kiro Crew's lane did. |
+| `crew/runtime/container_tests/` | (in Kiro Crew, `src/kiro_crew/crew_image/runtime/container_tests/`) | Kiro Crew owns the crew container runtime (kirodotdev/KiroCrew#49967), so its suite runs in Kiro Crew's own crew container lane. |
 | (none) | `tests/test_no_host_imports.py`, `tests/test_manifest_contract.py`, `tests/test_external_seams.py` | No `kiro_crew` import outside the shim and the table pinned; the manifest's parity with the built-in, the bundle's imports, hooks that resolve, no model id; the route records, the lifecycle and owner gates, `ctx.job`, `ctx.audit`, `ctx.data_dir`, the seam registration, and the consent card's exact entry. |
 | (none) | `tests/test_copied_host_values.py` | Every value and helper the app copies from Kiro Crew equals the pinned Kiro Crew's. The stderr trim test in `tests/test_aws_control_app_hardening.py` calls the app's copy. |
 | `website/src/apps/aws-control/*.test.*` and the three `website/src/test/DrivePage.*` suites | `ui/tests/` | Run by vitest against stand-ins for the host SDK (`ui/tests/stubs/`). The preview suite asserts this page's renderer (fenced code to the host's markdown renderer, HTML shown as source, JSON pretty-printed) where the built-in's asserted the dashboard's viewers; the error-surface suite asserts the report the page hands the host's notice; the two `msw` suites use a local server. |
 | (none) | `ui/tests/hostAdapters.test.tsx` | Sub-routes on each mount, the consent calls' paths and their two services, the menu, the built-in's view-state key and query namespace, the catalogs' fallback. |
 
-`python -m pytest` runs the backend suite; `crew/runtime/container_tests` adds 852 and
-the UI suite 450. All run offline.
+`python -m pytest` runs the backend suite, and the UI suite adds 450. All run offline.
 
 ## Remaining gaps
 
@@ -248,30 +231,23 @@ the UI suite 450. All run offline.
      their built-in paths, which do not cover this copy once it is installed elsewhere;
    - in the dashboard: `AwsConsentGate` and the `apps.awsControl` catalogs (shared with
      the built-in page), the `builtinRegistry` route, the App Store catalog entry, the
-     `website/scripts/capture-aws-control*.mjs` and related capture scripts;
-   - in the build: `.github/workflows/crew-image-build.yml`, the `ci.yml` crew-container
-     lane, the `setup.cfg` `package_data` and `MANIFEST.in` rows that ship the crew
-     runtime in the wheel, the `.gitignore` vendor-wheel rule, and the two core tests
-     (`test_docker_wheel_layer_contract.py`, `test_docker_kas_bundle.py`) that load this
-     app's planner for its Dockerfile reader.
-3. **Core features served by this app's seams.** The MicroVM lane's image recipe
-   (`crew_runtime`) and the consent cards' and the composer's account policy
-   (`aws_account_policy`) ask seams this app registers from `on_startup`, so only in the
-   gateway process and only while the app is enabled. The built-in's `seams.py` answered
-   in every process and whether or not the app was on (its default is off). While the
-   wheel still ships the built-in, its providers still answer wherever this copy has
-   not registered; once the built-in is removed, a CLI process or a host with the app
-   off gets `None` from both. Removing the built-in needs a seam that registers
-   providers for an installed app independent of its enabled state and of the process.
-   The built-in's third seam, `transfer_staging`, is no longer asked: core stages the
-   MicroVM control calls' secrets in its own directory.
-4. **The crew image producers assume a Kiro Crew checkout.**
-   `crew/scripts/build_crew_base_image.sh` resolves the repository root seven levels up
-   and builds the gateway wheel from it; `crew/scripts/crew_image_build_plan.py` names
-   `CREW_SUBPATH = "src/kiro_crew/apps/builtins/aws_control/crew"`; the workflow that
-   runs them (`crew-image-build.yml`) is Kiro Crew's. Building the crew images from this
-   repository needs those producers to take the Kiro Crew source and this crew tree as
-   two inputs.
+     `website/scripts/capture-aws-control*.mjs` and related capture scripts.
+3. **Core features served by this app's seams.** The consent cards' and the composer's
+   account policy (`aws_account_policy`) ask a seam this app registers from
+   `on_startup`, so only in the gateway process and only while the app is enabled. The
+   built-in's `seams.py` answered in every process and whether or not the app was on
+   (its default is off). While the wheel still ships the built-in, its provider still
+   answers wherever this copy has not registered; once the built-in is removed, a CLI
+   process or a host with the app off gets `None` from it. Removing the built-in needs a
+   seam that registers providers for an installed app independent of its enabled state
+   and of the process. The built-in's other two seams are no longer asked: the MicroVM
+   lane builds its image from Kiro Crew's own `kiro_crew.crew_image` instead of asking
+   `crew_runtime` (kirodotdev/KiroCrew#49967), and core stages the MicroVM control
+   calls' secrets in its own directory instead of asking `transfer_staging`.
+4. **The crew image producers.** Closed: the crew container runtime, the producers,
+   the planner and the workflow that runs them are Kiro Crew's own
+   (`src/kiro_crew/crew_image/`, kirodotdev/KiroCrew#49967), so the crew images are
+   built from Kiro Crew's tree and this repository carries no crew tree.
 5. **Execution trust.** A built-in's in-gateway Python is exempt from the third-party
    execution gate. This copy's hooks load only when the operator trusts it. For an
    existing user Kiro Crew's adoption writes that grant for this repository; a fresh

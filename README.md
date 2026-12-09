@@ -223,18 +223,15 @@ enable** does both. `kirocrew app enable aws-control` is refused with
 turns it off; `kirocrew app uninstall aws-control` keeps the data and adding
 `--purge-data` deletes it (never the bucket).
 
-`backend/` is the in-gateway half (routes, the backup engine, the drive), `crew/`
-is the remote-crew container runtime and bundle producer Kiro Crew's MicroVM lane
-builds from, and `ui/` is the page, committed as `ui/dist/index.mjs`.
+`backend/` is the in-gateway half (routes, the backup engine, the drive), and `ui/`
+is the page, committed as `ui/dist/index.mjs`.
 [PORTING.md](PORTING.md) says what changed from the built-in and what is left.
 
 ### Tests
 
 ```bash
 python -m pip install -r tests/requirements.txt
-python -m pytest                                   # backend and crew producer
-python -m pip install -r crew/runtime/container/requirements.txt
-CREW_CONTAINER_TESTS_REQUIRED=1 python -m pytest crew/runtime/container_tests
+python -m pytest                                   # backend
 cd ui && npm ci && npm run typecheck && npm test && npm run build
 ```
 

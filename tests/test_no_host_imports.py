@@ -12,10 +12,6 @@ other backend module may import ``kiro_crew`` in any form or name one of its
 modules, and the shim has no ``kiro_crew`` import statement. The table is pinned
 here, so a new reach into the host cannot be added without this test (and
 PORTING.md) changing.
-
-``crew/`` is not covered: its runtime is the container image's program, and imports
-Kiro Crew as a library on purpose (PORTING.md, "The crew tree"). The bundle that image
-copies in comes from Kiro Crew's own ``kirocrew crew-bundle``, not from this tree.
 """
 
 from __future__ import annotations

@@ -49,12 +49,12 @@ def _this_app_provides_the_core_seams():
     The pinned Kiro Crew still ships the built-in, whose ``seams.py`` registers the
     same seams under the same app id the first time any seam is looked up. That load
     is forced first, so this registration replaces it rather than being replaced by
-    it, and core's callers (the consent card's account policy, the crew runtime)
-    reach this repository's code, the code under test.
+    it, and core's callers of the account policy reach this repository's code, the
+    code under test.
     """
     from backend import _host, seams
 
     registry = _host.seam_registry()
-    registry.provider(registry.SEAM_CREW_RUNTIME)
+    registry.provider(registry.SEAM_AWS_ACCOUNT_POLICY)
     assert seams.register(registry) == []
     yield
