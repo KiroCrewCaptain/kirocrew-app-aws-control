@@ -33,12 +33,14 @@ from .common import (
     _log_safe_error,
     _not_found,
     _publish_gate,
+    _refused_by_gateway,
     _response_code,
     _usage_cache,
     _valid_section,
     logger,
 )
-from .._host import bucket_hardening, is_app_enabled
+from .. import _host
+from .._host import is_app_enabled
 from .._host import AWSError
 from ..aws_values import SERVICE_S3
 
@@ -135,8 +137,13 @@ async def _handle_drive_bootstrap(request: web.Request) -> web.Response:
                 "this connection changed while the drive was being created; " "nothing was created",
                 "account_mismatch",
             )
+        # The ticket this issues is the one the create below runs on: `create_drive`
+        # makes the bucket through `ctx.aws_cli` under it, so the same seam that saw
+        # the create runs the lockdown on that one bucket (`harden_bucket`, App Kit
+        # level 51).
         denied = await _consent(SERVICE_S3, profile, region)
         if denied:
+            await _audit("drive_bootstrap", request.path, "denied", error="aws_consent_required")
             return denied
 
         # The app gate is the LAST thing before the billable call, deliberately.
@@ -165,39 +172,18 @@ async def _handle_drive_bootstrap(request: web.Request) -> web.Response:
         # `create_drive` re-checks the bucket's owner against this account once
         # it exists: its own CLI child resolves the profile independently, so
         # matching triples here cannot promise where the bucket lands.
-        #
-        # On a gateway that hardens buckets itself (App Kit level 51), the bucket is
-        # created through `ctx.aws_cli` under an S3 ticket the gateway issues now,
-        # so the same SDK that saw the create runs the lockdown on that one bucket.
-        aws = bucket_hardening()
-        ticket = None
-        if aws is not None:
-            ticket = await aws.authorize(SERVICE_S3, profile=profile, region=region)
-            if ticket is None:
-                await _audit("drive_bootstrap", request.path, "denied", error="aws_consent_required")
-                return web.json_response(
-                    {
-                        "error": "this paid service is not confirmed for the account in use",
-                        "code": "aws_consent_required",
-                        "service": SERVICE_S3,
-                    },
-                    status=409,
-                )
 
         def _create_drive_if_still_enabled() -> str | None:
             if not is_app_enabled(APP_NAME):
                 return None
-            if aws is None:
-                return storage_mod.create_drive(profile, region, account)
-            return storage_mod.create_drive(profile, region, account, aws=aws, consent=ticket)
+            return storage_mod.create_drive(profile, region, account)
 
         # Only the gateway's own refusal (`ctx.aws_cli.Refused`: nothing of that call
-        # ran) is answered here, with its reason as the code; `except ()` catches
-        # nothing, so the host-function path raises exactly as before.
-        refusal = getattr(aws, "Refused", ()) if aws is not None else ()
+        # ran) is answered here, with its reason as the code.
+        refused = _host.aws_cli().Refused
         try:
             bucket = await asyncio.to_thread(_create_drive_if_still_enabled)
-        except refusal as exc:
+        except refused as exc:
             reason = str(getattr(exc, "reason", "") or "refused")
             await _audit("drive_bootstrap", request.path, "denied", error=reason)
             return _forbidden("the gateway refused to create the drive", reason)
@@ -377,6 +363,12 @@ async def _handle_drive_preview(request: web.Request) -> web.Response:
     except AWSError as exc:
         return _aws_failed(exc)
     except (ValueError, OSError) as exc:
+        # The gateway declined the staging or the read (its ``Refused`` is a
+        # ``PermissionError``, so an ``OSError``): its reason code, as every route
+        # answers one, having run nothing.
+        refused = _refused_by_gateway(exc) if isinstance(exc, PermissionError) else None
+        if refused is not None:
+            return refused
         # The staging fence refused (a link squatting the staging root, a
         # non-directory at the path) or the local filesystem failed around the
         # transfer. Neither is an AWS failure and neither is the caller's

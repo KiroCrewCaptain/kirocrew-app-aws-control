@@ -112,6 +112,7 @@ def fetch_month_costs(profile: str, region: str, account: str) -> dict[str, Any]
         profile,
         action="ce:GetCostAndUsage",
         timeout=60,
+        region=region,
     )
     data = json.loads(out or "{}")
     by_service: list[dict[str, Any]] = []

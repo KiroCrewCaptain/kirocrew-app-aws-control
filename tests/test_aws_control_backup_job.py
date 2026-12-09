@@ -105,7 +105,7 @@ class TestEveryUploadRefusalIsAudited:
         """
         stack.enter_context(
             mock.patch(
-                "kiro_crew.deploy.engine._checked",
+                "backend._host._checked",
                 return_value=json.dumps({"Account": over.get("live", ACCOUNT)}),
             )
         )
@@ -218,8 +218,9 @@ class TestEveryUploadRefusalIsAudited:
         runner_src = inspect.getsource(backup.make_job_runner)
         assert "CALLER_OWNER" in runner_src
         assert "CALLER_SCHEDULED" in runner_src
-        # The loop is the one that states the scheduled caller, in `_run_once`.
-        assert "CALLER_SCHEDULED" in inspect.getsource(hooks._run_once)
+        # The loop is the one that states the scheduled caller, in the wake
+        # `_run_once` runs inside its consent scope.
+        assert "CALLER_SCHEDULED" in inspect.getsource(hooks._wake)
 
     def test_teardown_is_recorded_but_not_as_an_access_denial(self) -> None:
         """Every refusal leaves a record; only access decisions are denials.
@@ -801,7 +802,7 @@ class TestRunnerAuthorization:
             mock.patch.object(backup, "snapshot_main", side_effect=fake_snapshot),
             mock.patch.object(backup, "_redact_for_upload", create=True, side_effect=lambda p: p),
             mock.patch(
-                "kiro_crew.deploy.engine._checked",
+                "backend._host._checked",
                 return_value=json.dumps({"Account": ACCOUNT}),
             ),
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=True),

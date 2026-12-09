@@ -12,10 +12,9 @@ import logging
 import re
 import secrets
 import subprocess
-from typing import Any, Optional
+from typing import Optional
 
-from ._host import engine
-from ._host import AWSError, _checked, _harden_bucket
+from ._host import AWSError, _checked, aws_cli, run_aws
 from .aws_values import (
     DEFAULT_REGION,
     DENY_INSECURE_TRANSPORT_SID,
@@ -106,13 +105,13 @@ def find_drive(profile: str, region: str, *, account: str) -> Optional[str]:
             f"Key={TAG_MANAGED},Values=true",
             "--resource-type-filters",
             "s3:bucket",
-            "--region",
-            searched_region(region),
             "--output",
             "json",
         ],
         profile,
         action="tag:GetResources",
+        # Tagging is regional: the gateway appends this region to the call.
+        region=searched_region(region),
     )
     try:
         data = json.loads(out or "{}")
@@ -147,7 +146,7 @@ def find_drive(profile: str, region: str, *, account: str) -> Optional[str]:
         return None
     # The tags said which bucket; S3 says whose it is. Only the second is
     # trustworthy, and it is asked BEFORE the name is handed to any caller.
-    _assert_owned_by(buckets[0], profile, account)
+    _assert_owned_by(buckets[0], profile, region, account)
     return buckets[0]
 
 
@@ -170,7 +169,7 @@ class BucketLeftBehind(AWSError):
         self.bucket = bucket
 
 
-def _assert_owned_by(bucket: str, profile: str, account: str) -> None:
+def _assert_owned_by(bucket: str, profile: str, region: str, account: str) -> None:
     """Refuse to continue unless ``bucket`` really is owned by ``account``.
 
     The caller verifies the account by probing the profile's live identity, but
@@ -193,7 +192,7 @@ def _assert_owned_by(bucket: str, profile: str, account: str) -> None:
     a single object. What is left behind is an empty, untagged, unbilled bucket,
     named in the error so the owner can remove it deliberately.
     """
-    rc, _out, err = engine.run_aws(
+    rc, _out, err = run_aws(
         [
             "s3api",
             "head-bucket",
@@ -204,6 +203,7 @@ def _assert_owned_by(bucket: str, profile: str, account: str) -> None:
         ],
         profile,
         30,
+        region=region,
     )
     if rc == 0:
         return
@@ -221,23 +221,20 @@ def _assert_owned_by(bucket: str, profile: str, account: str) -> None:
     )
 
 
-def create_drive(
-    profile: str, region: str, account: str, *, aws: Any = None, consent: Any = None
-) -> str:
+def create_drive(profile: str, region: str, account: str) -> str:
     """Create + harden the drive bucket, versioning ON. Returns the name.
 
     Caller holds the confirm gate; by the time this runs a human has approved
-    the resource. ``account`` is the identity the caller verified, and is
-    re-checked against the bucket itself once it exists -- see
-    :func:`_assert_owned_by`.
+    the resource, and the gateway's consent check has issued the S3 ticket the
+    create runs under (``_host.authorize``, kept for this request). ``account`` is
+    the identity the caller verified, and is re-checked against the bucket itself
+    once it exists -- see :func:`_assert_owned_by`.
 
-    ``aws`` is the gateway's ``ctx.aws_cli`` when it hardens buckets itself
-    (``_host.bucket_hardening``), with ``consent`` the S3 ticket it issued for
-    this profile and region. Then the bucket is created through it, and after
-    the owner check and the TLS-only policy the gateway runs the whole lockdown
-    on it: versioning, the public access block, ownership controls, encryption
-    and, last, the discovery tags. Without ``aws`` the same steps run through
-    the host functions.
+    The bucket is created through the gateway's ``ctx.aws_cli``, and after the owner
+    check and the TLS-only policy the same seam runs the whole lockdown on it
+    (``harden_bucket``, App Kit level 51): versioning, the public access block,
+    ownership controls, encryption and, last, the discovery tags, every setting the
+    gateway's own.
 
     Once the bucket exists, every way the rest can stop (the owner check, a
     refused hardening, a step that fails, a CLI that does not finish) raises
@@ -252,18 +249,14 @@ def create_drive(
     location = []
     if region != "us-east-1":
         location = ["--create-bucket-configuration", f"LocationConstraint={region}"]
-    if aws is not None:
-        # The gateway appends the ticket's region itself and refuses a `--region`.
-        create = ["s3api", "create-bucket", "--bucket", bucket, *location]
-        aws.checked(create, profile, action="s3:CreateBucket", consent=consent)
-    else:
-        create = ["s3api", "create-bucket", "--bucket", bucket, "--region", region, *location]
-        _checked(create, profile, action="s3:CreateBucket")
+    # The gateway appends the ticket's region itself and refuses a `--region`.
+    create = ["s3api", "create-bucket", "--bucket", bucket, *location]
+    _checked(create, profile, action="s3:CreateBucket", region=region)
     # The bucket exists from here on, so whatever stops the rest, the error names it:
     # the owner reads "delete this bucket", never "nothing was changed". Any exception,
     # not only `AWSError`: a CLI that times out or cannot start leaves the same bucket.
     try:
-        _make_drive(bucket, profile, region, account, aws)
+        _make_drive(bucket, profile, region, account)
     except BucketLeftBehind:
         raise
     except Exception as exc:
@@ -277,35 +270,15 @@ def create_drive(
     return bucket
 
 
-def _make_drive(bucket: str, profile: str, region: str, account: str, aws: Any) -> None:
+def _make_drive(bucket: str, profile: str, region: str, account: str) -> None:
     """Turn the bucket :func:`create_drive` just made into the drive, tags last."""
     # BEFORE anything makes this bucket usable or findable: confirm whose it is.
     try:
-        _assert_owned_by(bucket, profile, account)
+        _assert_owned_by(bucket, profile, region, account)
     except AWSError as exc:
         # Its message already names the bucket and says it is not a drive.
         raise BucketLeftBehind(str(exc), bucket=bucket) from exc
-    # Versioning BEFORE the discovery tags (the drive's delta from
-    # deploy-web): tags are what make the bucket discoverable, so everything
-    # a discovered drive promises must already hold by the time they land.
-    # A crash or missing permission here leaves an untagged bucket that
-    # discovery never returns — an orphan to clean up, never a
-    # half-configured drive that silently loses overwrite history. Through
-    # the gateway, its hardening turns versioning on as its first step.
-    if aws is None:
-        _checked(
-            [
-                "s3api",
-                "put-bucket-versioning",
-                "--bucket",
-                bucket,
-                "--versioning-configuration",
-                "Status=Enabled",
-            ],
-            profile,
-            action="s3:PutBucketVersioning",
-        )
-    # Best effort, and here rather than in the shared `_harden_bucket`: deploy-web
+    # Best effort, and here rather than in the gateway's hardening: deploy-web
     # writes its own bucket policy later with `put_oac_bucket_policy`, which would
     # replace this one. Not required, because the recommended drive IAM tier
     # deliberately has no s3:PutBucketPolicy -- with it, the same principal could
@@ -319,36 +292,32 @@ def _make_drive(bucket: str, profile: str, region: str, account: str, aws: Any) 
             bucket,
             exc,
         )
-    if aws is not None:
-        # Versioning first, the tags last, every setting the gateway's own. A refusal
-        # (nothing of the hardening ran) or a failed step (the steps after it did not
-        # run) leaves a bucket without the discovery tags, so `find_drive` never
-        # returns it; the create fails naming it, so the owner can remove it.
-        try:
-            aws.harden_bucket(bucket)
-        except getattr(aws, "Refused", ()) as exc:
-            reason = str(getattr(exc, "reason", "") or "refused")
-            raise BucketLeftBehind(
-                f"bucket {bucket} was created, but the gateway refused to harden it "
-                f"({reason}). It has no drive tags, so it is not a drive and holds "
-                f"nothing: run Create drive again for a new one, and remove this bucket.",
-                bucket=bucket,
-            ) from exc
-        except AWSError as exc:
-            raise BucketLeftBehind(
-                f"bucket {bucket} was created, but hardening it stopped: {exc}. It has "
-                f"no drive tags, so it is not a drive and holds nothing: fix the cause, "
-                f"run Create drive again for a new one, and remove this bucket.",
-                bucket=bucket,
-                missing_statement=getattr(exc, "missing_statement", None),
-            ) from exc
-        return
-    _harden_bucket(
-        bucket,
-        profile,
-        f"TagSet=[{{Key={TAG_MANAGED},Value=true}},"
-        f"{{Key={TAG_DRIVE},Value={DRIVE_ID}}}]",
-    )
+    # Versioning first, the tags last, every setting the gateway's own. Versioning
+    # BEFORE the discovery tags (the drive's delta from deploy-web): tags are what make
+    # the bucket discoverable, so everything a discovered drive promises must already
+    # hold by the time they land. A refusal (nothing of the hardening ran) or a failed
+    # step (the steps after it did not run) leaves a bucket without the discovery tags,
+    # so `find_drive` never returns it; the create fails naming it, so the owner can
+    # remove it.
+    aws = aws_cli()
+    try:
+        aws.harden_bucket(bucket)
+    except aws.Refused as exc:
+        reason = str(getattr(exc, "reason", "") or "refused")
+        raise BucketLeftBehind(
+            f"bucket {bucket} was created, but the gateway refused to harden it "
+            f"({reason}). It has no drive tags, so it is not a drive and holds "
+            f"nothing: run Create drive again for a new one, and remove this bucket.",
+            bucket=bucket,
+        ) from exc
+    except AWSError as exc:
+        raise BucketLeftBehind(
+            f"bucket {bucket} was created, but hardening it stopped: {exc}. It has "
+            f"no drive tags, so it is not a drive and holds nothing: fix the cause, "
+            f"run Create drive again for a new one, and remove this bucket.",
+            bucket=bucket,
+            missing_statement=getattr(exc, "missing_statement", None),
+        ) from exc
 
 
 def _partition(region: str) -> str:
@@ -369,7 +338,7 @@ def ensure_tls_only_policy(bucket: str, profile: str, region: str, *, account: s
     this statement is left alone, so this costs one read once applied. Both calls pin
     ``account`` as the bucket owner, like every other drive call.
     """
-    rc, out, err = engine.run_aws(
+    rc, out, err = run_aws(
         [
             "s3api",
             "get-bucket-policy",
@@ -382,6 +351,7 @@ def ensure_tls_only_policy(bucket: str, profile: str, region: str, *, account: s
         ],
         profile,
         30,
+        region=region,
     )
     if rc == 0:
         try:
@@ -422,4 +392,5 @@ def ensure_tls_only_policy(bucket: str, profile: str, region: str, *, account: s
         ],
         profile,
         action="s3:PutBucketPolicy",
+        region=region,
     )

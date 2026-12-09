@@ -29,13 +29,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
-import tempfile
 from pathlib import Path
 from typing import Any, Callable, Collection
 
 from . import storage
 from ._host import app_data_dir
 from ._host import artifact_library
+from ._host import aws_cli
 from ._host import atomic_write
 from ._host import AWSError
 from ._host import file_lock, open_lock_file
@@ -307,7 +307,10 @@ def push_artifact(
         "tags": [_clean(t) for t in (artifact["tags"] or [])],
         "pushedAt": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
     }
-    with tempfile.TemporaryDirectory(prefix="kc-library-") as tmp:
+    # Staged where the gateway's AWS CLI may read an upload body: a private, pinned
+    # directory it cuts under its masked staging root (``ctx.aws_cli.staging``).
+    with aws_cli().staging("kc-library-") as staged:
+        tmp = staged.path
         content_path = Path(tmp) / f"v{artifact['version']}{ext}"
         content_path.write_text(content, encoding="utf-8")
         meta_path = Path(tmp) / "meta.json"
@@ -320,6 +323,7 @@ def push_artifact(
             f"{slug}/v{artifact['version']}{ext}",
             str(content_path),
             account=account,
+            staging=staged,
         )
         storage.put_file(
             profile,
@@ -329,6 +333,7 @@ def push_artifact(
             f"{slug}/meta.json",
             str(meta_path),
             account=account,
+            staging=staged,
         )
 
     # Through the single ledger writer: two concurrent pushes of different

@@ -39,7 +39,7 @@ class TestAuthorizeUpload:
         # mid-build refuse: the recorded account and the account the profile
         # resolves to today do not agree, so the bytes must not leave.
         with mock.patch(
-            "kiro_crew.deploy.engine._checked",
+            "backend._host._checked",
             return_value=json.dumps({"Account": "999988887777"}),
         ):
             with pytest.raises(RuntimeError, match="no longer points at"):
@@ -55,7 +55,7 @@ class TestAuthorizeUpload:
         # A garbled STS response must not be trusted as a match: it decodes to
         # an empty account, which can never equal the requested one, so the
         # upload is refused rather than proceeding on unknown identity.
-        with mock.patch("kiro_crew.deploy.engine._checked", return_value="not json"):
+        with mock.patch("backend._host._checked", return_value="not json"):
             with pytest.raises(RuntimeError, match="no longer points at"):
                 backup._authorize_upload(
                     ACCOUNT,
@@ -70,7 +70,7 @@ class TestAuthorizeUpload:
         # the archive built: the local check catches it before put_file.
         with (
             mock.patch(
-                "kiro_crew.deploy.engine._checked",
+                "backend._host._checked",
                 return_value=json.dumps({"Account": ACCOUNT}),
             ),
             mock.patch("kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=True)),
@@ -95,7 +95,7 @@ class TestAuthorizeUpload:
         # so the trail says why.
         with (
             mock.patch(
-                "kiro_crew.deploy.engine._checked",
+                "backend._host._checked",
                 return_value=json.dumps({"Account": ACCOUNT}),
             ),
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=True),
@@ -140,7 +140,7 @@ class TestAuthorizeUpload:
         ]
         with (
             mock.patch(
-                "kiro_crew.deploy.engine._checked",
+                "backend._host._checked",
                 return_value=json.dumps({"Account": ACCOUNT}),
             ),
             mock.patch("kiro_crew.apps.manager.is_app_enabled", return_value=True),
@@ -371,6 +371,7 @@ class TestRunSessionsBackup:
             *,
             account=None,
             timeout=None,
+            staging=None,
             body_fd=None,
         ):
             if key.endswith(backup.LABEL_OBJECT_NAME):

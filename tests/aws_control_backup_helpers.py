@@ -130,6 +130,7 @@ class _SessionsArchiveLayerBGateHarness:
             *,
             account=None,
             timeout=None,
+            staging=None,
             body_fd=None,
         ):
             if key.endswith(backup.LABEL_OBJECT_NAME):

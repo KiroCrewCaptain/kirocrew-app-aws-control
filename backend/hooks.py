@@ -117,8 +117,15 @@ async def _run_once(sdk: Any) -> None:
 
     Takes the SDK rather than reaching for it, so the due-check and claim stay
     testable without a live app context. The loop fetches the live SDK each wake
-    (see :func:`_loop`); a direct caller passes one in.
+    (see :func:`_loop`); a direct caller passes one in. The S3 ticket the wake's
+    consent check obtains serves this wake's own calls (the drive lookup) alone.
     """
+    with _host.consent_scope():
+        await _wake(sdk)
+
+
+async def _wake(sdk: Any) -> None:
+    """:func:`_run_once` inside its consent scope."""
     # Same resolution the consent card and the HTTP handlers use, so the key this
     # unattended loop runs under is the key the grant was recorded for. A raw
     # registry-default read would pick an unhealthy default over the account's

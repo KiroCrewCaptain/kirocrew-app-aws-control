@@ -23,13 +23,13 @@ the app takes from the gateway comes through this file, in two kinds.
    - ``ctx.data_dir``, as :func:`app_data_dir`. Before a hook bound the context
      there is none, and the read is refused;
    - ``ctx.aws_cli`` (level 33), as :func:`aws_cli`: the AWS CLI through the gateway's
-     chokepoint. Its identity probe is :func:`probe_identity`, and its paid-service
-     consent is :func:`authorize` on the event loop and :func:`authorize_from_thread`
-     on a job thread, each keeping the ticket for the calls the same task makes
-     (:func:`consent_scope`). With its ``harden_bucket`` (level 51), as
-     :func:`bucket_hardening`, the gateway creates the drive bucket and locks it down
-     itself. Without it the drive is created and hardened through the host functions
-     below, as the built-in did;
+     chokepoint. Every call is :func:`run_aws` or :func:`_checked`; a file the CLI reads
+     or writes is in a directory its ``staging`` cut. Its identity probe is
+     :func:`probe_identity`, and its paid-service consent is :func:`authorize` on the
+     event loop and :func:`authorize_from_thread` on a job thread, each keeping the
+     ticket for the calls the same task makes (:func:`consent_scope`). Its
+     ``harden_bucket`` (level 51) locks down the drive bucket the same seam just
+     created. Without the seam every AWS call is refused;
    - ``ctx.aws_profiles`` (level 39, ``permissions.hostData`` ``awsProfiles.*``), as
      :func:`aws_profiles`: the key registry, read, added to and removed from by the
      gateway under the registry's own lock, the AWS CLI's profile names, and the
@@ -40,15 +40,14 @@ the app takes from the gateway comes through this file, in two kinds.
 2. **Names read by module** (:data:`HOST_IMPORTS`). The ``kiro_crew.apps.backend_sdk``
    row is the public backend SDK: the error classes the gateway's seams raise
    (``AWSError``, the artifact library's not-found one, the durable-jobs two), the
-   atomic write, the owner-only ``mkdir``, the lock and link helpers, the sandbox tier,
-   the publish governance answer, the outbound scrub (``scrub_outbound``) and the two
+   atomic write, the owner-only ``mkdir``, the lock and link helpers, the publish
+   governance answer, the outbound scrub (``scrub_outbound``) and the two
    content checks a Library push must pass. Each is the gateway's own object or a
    call-time delegate to it. Every other row is a host function with no App Kit seam
    yet. The built-in imported them directly, and the app does nothing without them:
-   the AWS CLI chokepoint (``deploy.engine``), the profile registry's region helpers,
-   the security event log's
-   internal-read audit (``hooks``), the snapshot the backup archives, the conversation
-   export's log redaction and the sandbox's mask answers. They are resolved by name
+   the profile registry's region helpers, the security event log's internal-read audit
+   (``hooks``), the snapshot the backup archives and the conversation export's log
+   redaction. They are resolved by name
    from the running gateway, one at a time, each with a stand-in for a gateway that
    lacks it. **Every stand-in refuses**: a missing function raises
    :class:`HostUnavailable`, a missing exception type is a subclass of it, a missing
@@ -81,6 +80,8 @@ from types import MappingProxyType
 from typing import Any, Awaitable, Callable, Iterator, Mapping
 
 from aiohttp import web
+
+from .aws_values import PAID_SERVICES
 
 #: Must equal ``app.json`` ``name``.
 APP_NAME = "aws-control"
@@ -193,21 +194,6 @@ def get_sdk(name: str = APP_NAME) -> Any:
     if name != APP_NAME:
         return None
     return getattr(_ctx, "job", None)
-
-
-def bucket_hardening() -> Any:
-    """``ctx.aws_cli`` when it hardens the bucket it just created, else ``None``.
-
-    ``harden_bucket`` (App Kit level 51) runs the drive's lockdown in the gateway, with
-    settings the gateway fixes, on the bucket the same ``ctx.aws_cli`` just created. A
-    gateway below that level, or a context without ``ctx.aws_cli``, answers ``None``,
-    and the drive is made through the host functions as before.
-    """
-    ctx = _ctx
-    if getattr(ctx, "aws_cli", None) is None:
-        return None
-    # Spelled off the context, so Kiro Crew's pin tool counts the level-51 read.
-    return ctx.aws_cli if callable(getattr(ctx.aws_cli, "harden_bucket", None)) else None
 
 
 def aws_profiles() -> Any:
@@ -380,6 +366,86 @@ def authorize_from_thread(service: str, profile: str, region: str) -> Any:
     return ticket
 
 
+# ── the CLI call: the gateway's run and checked, under the task's ticket ──
+
+#: How old a kept ticket may be before a paid call asks the gateway for a new one. Its
+#: tickets last 900 seconds (``TICKET_TTL_SECS``), so a call that starts near the end
+#: of one still has a minute before it lapses.
+RENEW_AFTER_SECS = 840.0
+
+
+def _ticket(service: str, profile: str, region: str) -> Any:
+    """The ticket a paid call of *service* under *profile* and *region* runs on.
+
+    The one :func:`consent_scope` keeps for this profile (and, when *region* is given,
+    this region), while it is younger than :data:`RENEW_AFTER_SECS`; otherwise a new one
+    from :func:`authorize_from_thread`, asked for the kept ticket's region when the call
+    names none. ``None`` when the gateway issues none, so the call is refused there.
+    """
+    held = _TICKETS.get() or {}
+    kept = held.get(service)
+    if kept is not None:
+        ticket, received = kept
+        same_profile = getattr(ticket, "profile", None) == profile
+        if same_profile and region in ("", getattr(ticket, "region", None)):
+            if time.monotonic() - received < RENEW_AFTER_SECS:
+                return ticket
+            region = region or getattr(ticket, "region", "") or ""
+    return authorize_from_thread(service, profile, region)
+
+
+def run_aws(
+    args: list[str],
+    profile: str,
+    timeout: int = 30,
+    *,
+    region: str = "",
+    staging: Any = None,
+) -> tuple[int, str, str]:
+    """``ctx.aws_cli.run``: ``aws <args>`` under *profile*; ``(returncode, stdout, stderr)``.
+
+    The gateway appends ``--profile`` and ``--region`` itself, so *args* carry neither:
+    *region* is the call's region (``""`` the profile's own). A paid service's call
+    (``s3``, ``s3api``, ``ce``) carries the ticket :func:`_ticket` picks and runs in its
+    region. *staging* is the live ``ctx.aws_cli.staging`` directory holding the call's
+    ``--body`` or output file. Blocking: call it off the event loop. A refusal raises
+    the seam's ``Refused`` (a ``PermissionError``), having run nothing.
+    """
+    seam = aws_cli()
+    service = PAID_SERVICES.get(args[0]) if args else None
+    consent = _ticket(service, profile, region) if service else None
+    return seam.run(args, profile, timeout, region=region, staging=staging, consent=consent)
+
+
+def _checked(
+    args: list[str],
+    profile: str,
+    *,
+    action: str,
+    timeout: int = 30,
+    region: str = "",
+    staging: Any = None,
+) -> str:
+    """``ctx.aws_cli.checked``: :func:`run_aws`, raising ``AWSError`` on a non-zero exit.
+
+    The stdout of a call that succeeded. The failure text is the gateway's: the CLI's
+    stderr, redacted and then trimmed, with an IAM hint naming *action* only for an
+    authorization error.
+    """
+    seam = aws_cli()
+    service = PAID_SERVICES.get(args[0]) if args else None
+    consent = _ticket(service, profile, region) if service else None
+    return seam.checked(
+        args,
+        profile,
+        action=action,
+        timeout=timeout,
+        region=region,
+        staging=staging,
+        consent=consent,
+    )
+
+
 def app_data_dir(name: str = APP_NAME) -> Path:
     """This app's data directory: ``ctx.data_dir``.
 
@@ -456,7 +522,6 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "atomic_write",
         "contains_credential_finding",
         "contains_exfiltration_url",
-        "effective_sandbox_mode",
         "file_lock",
         "first_linked_ancestor",
         "is_link_or_junction",
@@ -468,12 +533,9 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew.apps.seams": (),
     "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
-    "kiro_crew.deploy": ("engine",),
-    "kiro_crew.deploy.engine": ("_checked", "_harden_bucket"),
     "kiro_crew.history": ("SESSIONS_DIR_NAME",),
     "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
     "kiro_crew.platform.context": ("redact_log_via_context",),
-    "kiro_crew.sandbox": ("carveout_shadowed_by_foreign_mask", "crew_home_visible_spellings"),
     "kiro_crew.snapshot": ("snapshot_main",),
 }
 
@@ -487,7 +549,6 @@ _MODULES = frozenset(
         "platform_compat",
         "snapshot",
         "snapshot_redact",
-        "engine",
     }
 )
 

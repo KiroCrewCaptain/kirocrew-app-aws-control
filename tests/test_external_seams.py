@@ -79,10 +79,10 @@ class TestRouteRecords:
         assert not (Path(_isolated_home) / "apps").exists()
 
     def test_a_host_missing_a_function_serves_only_refusals(self, bound_ctx):
-        with mock.patch.object(_host, "missing", return_value=["kiro_crew.deploy.engine"]):
+        with mock.patch.object(_host, "missing", return_value=["kiro_crew.snapshot"]):
             records = routes.register_routes(bound_ctx)
         assert bound_ctx.health.status == "degraded"
-        assert "kiro_crew.deploy.engine" in bound_ctx.health.issues[0]
+        assert "kiro_crew.snapshot" in bound_ctx.health.issues[0]
         response = asyncio.run(records[0].handler(_owner_request("GET", "/accounts"), bound_ctx))
         assert response.status == 503
         assert _payload(response)["code"] == "host_unavailable"
@@ -430,3 +430,114 @@ class TestAwsCliSeam:
         assert response is not None
         assert response.status == 403
         assert _payload(response)["code"] == "consent_required"
+
+
+class _RecordingAwsCli:
+    """``ctx.aws_cli`` recording ``(argv, profile, region, consent)`` of each call."""
+
+    def __init__(self, ticket=None) -> None:
+        self.calls: list[tuple[list[str], str, str, object]] = []
+        self.asked: list[tuple[str, str, str]] = []
+        self.ticket = ticket
+
+    async def authorize(self, service, *, profile, region):
+        self.asked.append((service, profile, region))
+        return self.ticket
+
+    def run(self, args, profile, timeout=30, *, region="", staging=None, consent=None):
+        self.calls.append((list(args), profile, region, consent))
+        return 0, "{}", ""
+
+    def checked(
+        self, args, profile, *, action, timeout=30, region="", staging=None, consent=None
+    ):
+        self.calls.append((list(args), profile, region, consent))
+        return "{}"
+
+
+class TestAwsCliCalls:
+    """``_host.run_aws`` and ``_checked``: each paid call carries the gateway's ticket."""
+
+    LIST = ["s3api", "list-objects-v2", "--bucket", "b"]
+
+    @staticmethod
+    def _ticket(profile="p", region="us-west-2"):
+        return SimpleNamespace(service="s3", profile=profile, region=region)
+
+    def test_a_paid_call_runs_on_the_ticket_its_scope_kept(self, bound_ctx):
+        kept = self._ticket()
+        aws = _RecordingAwsCli(ticket=object())
+        with mock.patch.object(bound_ctx, "aws_cli", aws), _host.consent_scope():
+            _host._hold("s3", kept)
+            _host._checked(self.LIST, "p", action="s3:ListBucket", region="us-west-2")
+            _host.run_aws(self.LIST, "p", region="")
+        assert [c[3] for c in aws.calls] == [kept, kept]
+        assert aws.asked == [], "a kept ticket is not asked for again"
+
+    def test_a_paid_call_with_no_kept_ticket_asks_the_gateway_first(self, bound_ctx):
+        issued = self._ticket()
+        aws = _RecordingAwsCli(ticket=issued)
+        with mock.patch.object(bound_ctx, "aws_cli", aws), _host.consent_scope():
+            _host.run_aws(self.LIST, "p", region="us-west-2")
+            _host.run_aws(self.LIST, "p", region="us-west-2")
+        assert aws.asked == [("s3", "p", "us-west-2")], "asked once, then kept"
+        assert [c[3] for c in aws.calls] == [issued, issued]
+
+    def test_a_refused_consent_reaches_the_gateway_as_no_ticket(self, bound_ctx):
+        # The app never runs a paid call around the gateway: with no ticket the call is
+        # still handed over, and the gateway refuses and audits it.
+        aws = _RecordingAwsCli(ticket=None)
+        with mock.patch.object(bound_ctx, "aws_cli", aws), _host.consent_scope():
+            _host.run_aws(self.LIST, "p", region="us-west-2")
+        assert aws.calls == [(self.LIST, "p", "us-west-2", None)]
+
+    def test_the_bound_gateway_refuses_a_paid_call_without_consent(self):
+        # The test context's gateway applies the pinned gateway's own ticket check.
+        with (
+            mock.patch("kiro_crew.aws_consent.refuse_and_log", AsyncMock(return_value=False)),
+            _host.consent_scope(),
+        ):
+            with pytest.raises(PermissionError) as raised:
+                _host.run_aws(self.LIST, "p", region="us-west-2")
+        assert raised.value.reason == "consent_required"
+
+    @pytest.mark.parametrize(
+        ("profile", "region"), [("other", "us-west-2"), ("p", "eu-west-1")], ids=["profile", "region"]
+    )
+    def test_a_ticket_for_another_target_is_not_used(self, bound_ctx, profile, region):
+        kept = self._ticket()
+        issued = self._ticket(profile=profile, region=region)
+        aws = _RecordingAwsCli(ticket=issued)
+        with mock.patch.object(bound_ctx, "aws_cli", aws), _host.consent_scope():
+            _host._hold("s3", kept)
+            _host.run_aws(self.LIST, profile, region=region)
+        assert aws.asked == [("s3", profile, region)]
+        assert aws.calls[0][3] is issued
+
+    def test_a_ticket_near_its_end_is_renewed_for_its_region(self, bound_ctx):
+        kept = self._ticket()
+        issued = self._ticket()
+        aws = _RecordingAwsCli(ticket=issued)
+        with mock.patch.object(bound_ctx, "aws_cli", aws), _host.consent_scope():
+            _host._hold("s3", kept)
+            aged = {"s3": (kept, _host.time.monotonic() - _host.RENEW_AFTER_SECS - 1)}
+            _host._TICKETS.set(aged)
+            _host.run_aws(self.LIST, "p", region="")
+        assert aws.asked == [("s3", "p", "us-west-2")], "renewed in the kept ticket's region"
+        assert aws.calls[0][3] is issued
+
+    def test_a_call_to_a_free_service_carries_no_ticket(self, bound_ctx):
+        aws = _RecordingAwsCli(ticket=object())
+        with mock.patch.object(bound_ctx, "aws_cli", aws), _host.consent_scope():
+            _host._checked(
+                ["sts", "get-caller-identity", "--output", "json"],
+                "p",
+                action="sts:GetCallerIdentity",
+            )
+        assert aws.asked == []
+        assert aws.calls[0][3] is None
+
+    def test_the_renewal_leaves_a_minute_of_the_gateways_ticket(self):
+        from kiro_crew.apps.aws_cli_sdk import TICKET_TTL_SECS
+
+        assert TICKET_TTL_SECS - _host.RENEW_AFTER_SECS == 60

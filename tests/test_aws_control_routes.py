@@ -56,6 +56,7 @@ from aws_control_routes_helpers import (
 from backend import routes as routes_mod
 from kiro_crew import aws_consent
 from kiro_crew.apps import backend_sdk
+from kiro_crew.deploy import engine
 from kiro_crew.deploy.engine import AWSError
 from kiro_crew.platform.context import LOG_WITHHELD_PLACEHOLDER, PlatformCompositionError
 from kiro_crew.testing.synthetic_credentials import aws_secret, github_classic
@@ -263,8 +264,7 @@ class TestDriveStatus:
         # The status must name the region find_drive ACTUALLY queried, which is the
         # default when the profile carries none -- not an empty string.
         assert (
-            routes_mod.storage_mod.searched_region("")
-            == routes_mod.storage_mod.engine.DEFAULT_REGION
+            routes_mod.storage_mod.searched_region("") == engine.DEFAULT_REGION
         )
         assert routes_mod.storage_mod.searched_region("eu-west-1") == "eu-west-1"
 

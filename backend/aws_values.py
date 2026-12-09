@@ -21,6 +21,10 @@ from datetime import datetime, timezone
 SERVICE_S3 = "s3"
 SERVICE_COST_EXPLORER = "ce"
 
+#: The AWS CLI services whose calls the gateway's ``ctx.aws_cli`` runs only under a
+#: consent ticket, each to the consent id the ticket is for (``aws_cli_sdk``).
+PAID_SERVICES: dict[str, str] = {"s3": SERVICE_S3, "s3api": SERVICE_S3, "ce": SERVICE_COST_EXPLORER}
+
 #: Profile names are interpolated into an ``aws`` CLI argv. Values are argv elements
 #: (never a shell string), so the classic injection does not apply, but a leading dash
 #: would still let a value be read as an OPTION rather than as the value of the option

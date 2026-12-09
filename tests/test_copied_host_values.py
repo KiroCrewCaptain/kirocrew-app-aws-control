@@ -55,6 +55,12 @@ def test_the_consent_ids_are_the_gates_own():
     )
 
 
+def test_the_paid_services_are_the_aws_cli_seams_own():
+    from kiro_crew.apps import aws_cli_sdk
+
+    assert aws_values.PAID_SERVICES == aws_cli_sdk.PAID_SERVICES
+
+
 #: Names on both sides of the profile pattern's edges: the leading character, the
 #: charset, the length cap and a trailing newline.
 _PROFILE_NAMES = (

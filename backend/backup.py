@@ -101,7 +101,6 @@ import logging
 import os
 import sys as _sys
 import tarfile
-import tempfile
 import typing as _typing
 from pathlib import Path
 from types import ModuleType as _ModuleType
@@ -208,9 +207,13 @@ def _publish_label(
     id is in the KEY, where S3 put it, and repeating it in a body a writer controls
     would invite a reader to trust the copy that can lie.
     """
+    from ._host import aws_cli
+
     try:
-        with tempfile.TemporaryDirectory(prefix="kc-backup-label-") as tmp:
-            path = Path(tmp) / LABEL_OBJECT_NAME
+        # Staged where the gateway's AWS CLI may read an upload body: a private, pinned
+        # directory it cuts under its masked staging root.
+        with aws_cli().staging("kc-backup-label-") as staged:
+            path = Path(staged.path) / LABEL_OBJECT_NAME
             path.write_text(
                 json.dumps(
                     {
@@ -240,6 +243,7 @@ def _publish_label(
                     f"{sub}/{identity['id']}/{LABEL_OBJECT_NAME}",
                     str(path),
                     account=account,
+                    staging=staged,
                     timeout=60,
                 )
     except Exception:
@@ -254,8 +258,14 @@ def run_snapshot_backup(
     account: str, profile: str, region: str, bucket: str, *, caller: str
 ) -> dict[str, Any]:
     """Build a snapshot archive and push it. Returns the run record."""
+    from ._host import aws_cli
+
     identity = install_identity()
-    with storage.pinned_staging("kc-backup-") as (tmp_dir, dir_fd):
+    # The gateway's staging directory (``ctx.aws_cli.staging``): private, owner-only and
+    # pinned, under its masked staging root, and the one place its AWS CLI may read the
+    # upload body from.
+    with aws_cli().staging("kc-backup-") as staged:
+        tmp_dir, dir_fd = Path(staged.path), staged.dir_fd
         tmp = str(tmp_dir)
         rc = snapshot_main([tmp, "--keep", "1"])
         if rc != 0:
@@ -364,6 +374,7 @@ def run_snapshot_backup(
                 key,
                 str(payload),
                 account=account,
+                staging=staged,
                 timeout=_PUSH_TIMEOUT_SECS,
                 body_fd=payload_fd,
             )
@@ -436,9 +447,9 @@ def run_sessions_backup(
     layer_b_scope = "cli" if layer_b and not layer_b_conversations else ""
     _audit_layer_b_decision(account, layer_b, conversations=layer_b_conversations, caller=caller)
     name = f"sessions-{_stamp()}.tar.gz"
-    # Stage into a private, owner-only directory this app cuts and PINS
-    # (``storage.pinned_staging``: ``mkdtemp`` 0700 under the masked staging root,
-    # then a pinned directory handle), build the tar there by name, and then take
+    # Stage into the private, owner-only directory the gateway cuts and PINS
+    # (``ctx.aws_cli.staging``: under its masked staging root, with a pinned
+    # directory handle), build the tar there by name, and then take
     # hold of it ONCE through ``_open_pinned_archive_fd``. From that point the
     # entry-set digest, the size, the body digest and the AWS CLI's body all come
     # from that one descriptor checked at the point it is taken (O_NOFOLLOW +
@@ -450,7 +461,10 @@ def run_sessions_backup(
     # file's CONTENT unrewritable in place against a same-UID writer for the whole
     # transfer. That needs the producer to write the body into a descriptor it never
     # lets a name reach, which this pin does not provide.
-    with storage.pinned_staging("kc-backup-") as (tmp_dir, dir_fd):
+    from ._host import aws_cli
+
+    with aws_cli().staging("kc-backup-") as staged:
+        tmp_dir, dir_fd = Path(staged.path), staged.dir_fd
         archive = tmp_dir / name
         with tarfile.open(archive, "w:gz") as tar:
             count = _add_tree(tar, crew_sessions, "crew")
@@ -704,6 +718,7 @@ def run_sessions_backup(
                     key,
                     str(archive),
                     account=account,
+                    staging=staged,
                     timeout=_PUSH_TIMEOUT_SECS,
                     body_fd=archive_fd,
                 )
@@ -1292,6 +1307,7 @@ if _typing.TYPE_CHECKING:
         sqlite3,
         state_db_candidates,
         sys,
+        tempfile,
         urllib,
     )
     from .backup_parts.egress_text import (  # noqa: F401

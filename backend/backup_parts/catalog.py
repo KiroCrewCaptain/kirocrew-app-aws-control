@@ -93,6 +93,7 @@ def _install_folders(
         profile,
         action="s3:ListBucket",
         timeout=60,
+        region=region,
     )
     try:
         rows = json.loads(out or "[]") or []

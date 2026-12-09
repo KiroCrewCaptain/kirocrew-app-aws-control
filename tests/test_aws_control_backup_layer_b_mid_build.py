@@ -54,6 +54,7 @@ class TestSessionsArchiveLayerBGateMidBuild(_SessionsArchiveLayerBGateHarness):
             *,
             account=None,
             timeout=None,
+            staging=None,
             body_fd=None,
         ):
             uploaded.append(key)
@@ -203,6 +204,7 @@ class TestSessionsArchiveLayerBGateMidBuild(_SessionsArchiveLayerBGateHarness):
             *,
             account=None,
             timeout=None,
+            staging=None,
             body_fd=None,
         ):
             # Keyed by which object is being written. The label is uploaded after
@@ -266,6 +268,7 @@ class TestSessionsArchiveLayerBGateMidBuild(_SessionsArchiveLayerBGateHarness):
             *,
             account=None,
             timeout=None,
+            staging=None,
             body_fd=None,
         ):
             # Keyed the same way as the sibling: the label is uploaded after the
@@ -326,6 +329,7 @@ class TestSessionsArchiveLayerBGateMidBuild(_SessionsArchiveLayerBGateHarness):
             *,
             account=None,
             timeout=None,
+            staging=None,
             body_fd=None,
         ):
             which = "label" if key.endswith(backup.LABEL_OBJECT_NAME) else "archive"
@@ -378,6 +382,7 @@ class TestSessionsArchiveLayerBGateMidBuild(_SessionsArchiveLayerBGateHarness):
             *,
             account=None,
             timeout=None,
+            staging=None,
             body_fd=None,
         ):
             if key.endswith(backup.LABEL_OBJECT_NAME):
@@ -440,6 +445,7 @@ class TestSessionsArchiveLayerBGateMidBuild(_SessionsArchiveLayerBGateHarness):
             *,
             account=None,
             timeout=None,
+            staging=None,
             body_fd=None,
         ):
             if key.endswith(backup.LABEL_OBJECT_NAME):

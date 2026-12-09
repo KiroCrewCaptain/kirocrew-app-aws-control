@@ -1,10 +1,10 @@
 """A cancelled AWS Control drive upload leaves no ``kc-upload-*`` folder.
 
-``_handle_drive_upload`` makes its spool folder and opens its spool file in two
-worker-thread hops. Cancelling ``asyncio.to_thread`` does not stop the thread, so an
-unshielded cancel inside a hop leaves the folder behind (the ``mkdtemp`` hop), or
-runs the ``finally`` rmtree while the thread's file is still open, which Windows
-cannot delete (the ``open`` hop). Each case blocks one point with a gate, cancels the
+``_handle_drive_upload`` enters its spool folder (the gateway's ``ctx.aws_cli.staging``)
+and opens its spool file in two worker-thread hops. Cancelling ``asyncio.to_thread``
+does not stop the thread, so an unshielded cancel inside a hop leaves the folder
+behind (the ``staging`` hop), or removes the folder while the thread's file is still
+open, which Windows cannot delete (the ``open`` hop). Each case blocks one point with a gate, cancels the
 handler task there, releases the gate, and checks the temp dir and the spool handle.
 Windows itself does not run here, so the open-hop case asserts the close directly.
 """
@@ -12,8 +12,9 @@ Windows itself does not run here, so the open-hop case asserts the close directl
 from __future__ import annotations
 
 import asyncio
-import tempfile
+import contextlib
 import threading
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -26,10 +27,10 @@ from aws_control_routes_helpers import (
     _request,
 )
 
+from backend import _host
 from backend.routes_parts import drive_writes
 from kiro_crew.testing.wait import await_until, default_timeout
 
-_real_mkdtemp = tempfile.mkdtemp
 _real_open = open
 
 
@@ -59,21 +60,33 @@ class _Hop:
         self.gate.wait(default_timeout())
 
 
-def _leftovers(root) -> list[str]:
+def _leftovers() -> list[str]:
+    """The ``kc-upload-*`` folders left under the gateway's staging root."""
+    from kiro_crew.config.paths import data_home
+    from kiro_crew.deploy.transfer_staging import STAGING_DIR_LEAF
+
+    root = Path(data_home()) / STAGING_DIR_LEAF
+    if not root.is_dir():
+        return []
     return sorted(p.name for p in root.iterdir() if p.name.startswith("kc-upload-"))
 
 
-async def _cancel_at(tmp_path, block: str) -> list:
+async def _cancel_at(block: str) -> list:
     """Run the upload, cancel it at *block*, release, and return the files it opened."""
     loop = asyncio.get_running_loop()
     entered = asyncio.Event()
     hop = _Hop(loop, entered)
     opened: list = []
 
-    def mkdtemp(**kwargs):
-        if block == "mkdtemp":
+    aws = _host.aws_cli()
+    real_staging = aws.staging
+
+    @contextlib.contextmanager
+    def staging(prefix):
+        if block == "staging":
             hop.park()
-        return _real_mkdtemp(dir=str(tmp_path), **kwargs)
+        with real_staging(prefix) as staged:
+            yield staged
 
     def spool_open(*args, **kwargs):
         sink = _real_open(*args, **kwargs)
@@ -96,7 +109,7 @@ async def _cancel_at(tmp_path, block: str) -> list:
         p3,
         _consent_ok(),
         _drive_found(),
-        mock.patch.object(drive_writes.tempfile, "mkdtemp", mkdtemp),
+        mock.patch.object(aws, "staging", staging),
         mock.patch.object(drive_writes, "open", spool_open, create=True),
         mock.patch.object(drive_writes.storage_mod, "put_file") as put,
     ):
@@ -111,10 +124,10 @@ async def _cancel_at(tmp_path, block: str) -> list:
     return opened
 
 
-@pytest.mark.parametrize("block", ["mkdtemp", "open", "body"])
-def test_a_cancelled_upload_leaves_no_spool_folder(tmp_path, block):
-    opened = asyncio.run(_cancel_at(tmp_path, block))
-    assert _leftovers(tmp_path) == []
-    if block != "mkdtemp":
+@pytest.mark.parametrize("block", ["staging", "open", "body"])
+def test_a_cancelled_upload_leaves_no_spool_folder(block):
+    opened = asyncio.run(_cancel_at(block))
+    assert _leftovers() == []
+    if block != "staging":
         assert len(opened) == 1
         assert opened[0].closed

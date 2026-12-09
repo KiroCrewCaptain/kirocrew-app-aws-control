@@ -4,10 +4,12 @@ The bucket is the substrate for three console sections, each a view over one
 key prefix: ``artifacts/`` (Library), ``drive/`` (Drive), ``backup/``
 (Backup). One engine, one discipline, three views.
 
-Everything routes through :func:`kiro_crew.deploy.engine.run_aws` — the AWS
-CLI subprocess chokepoint (``--profile``, fixed argv, OS sandbox). No boto3,
-no credential material, gateway-side only. The deploy engine's discipline is
-inherited deliberately:
+Everything routes through the gateway's ``ctx.aws_cli`` (``_host.run_aws`` and
+``_host._checked``): the AWS CLI chokepoint, which checks each argv against its
+frozen operation table, appends ``--profile`` and ``--region`` itself and runs the
+CLI in its OS sandbox. A file the CLI reads or writes sits in a directory its
+``staging`` cut. No boto3, no credential material, gateway-side only. The deploy
+engine's discipline is inherited deliberately:
 
 * **Stateless-by-tag discovery.** The bucket carries an opaque generated name
   (``kirocrew-drive-<12hex>``) and is found by tags, requiring BOTH
@@ -15,8 +17,9 @@ inherited deliberately:
   scheme — and multiple matches fail loud rather than last-match-wins,
   because discovery is a trust decision (delete/overwrite operate on what it
   returns).
-* **Hardened at creation** via the deploy engine's own ``_harden_bucket``
-  (BPA on, AES256 SSE, BucketOwnerEnforced), THEN versioning is enabled — the
+* **Hardened at creation** by the gateway (``ctx.aws_cli.harden_bucket``, which runs
+  the deploy engine's own ``_harden_bucket``: BPA on, AES256 SSE,
+  BucketOwnerEnforced), with versioning enabled first: the
   drive's deliberate delta from deploy-web. deploy-web keeps versioning off
   because its teardown empties with ``s3 rm`` (current versions only); the
   drive has no teardown surface in this PR, and artifact versions ↔ object
@@ -27,10 +30,11 @@ inherited deliberately:
   that erases bytes, and the backup retention sweep is their one caller; a
   future whole-drive destroy needs them too.
 
-CALLER CONTRACT (load-bearing): these functions do NOT check consent. Every
-HTTP handler must gate with ``aws_consent.refuse_and_log(SERVICE_S3, ...)``
-before calling in, and every mutating handler must run the two-call confirm
-gate. The functions are sync (subprocess-bound) — call via
+CALLER CONTRACT (load-bearing): these functions do NOT ask for consent. Every
+HTTP handler must gate with the gateway's consent check (``routes._consent``,
+``ctx.aws_cli.authorize``) before calling in, and every mutating handler must run the
+two-call confirm gate. The gateway refuses a paid call without the ticket that check
+issues. The functions are sync (subprocess-bound): call via
 ``asyncio.to_thread``.
 """
 
@@ -43,26 +47,26 @@ gate. The functions are sync (subprocess-bound) — call via
 #
 #   ``storage_drive`` -- the bucket's naming scheme and tags, the sections and their key
 #       prefixes, and discovery and creation by tag
-#   ``storage_staging`` -- the agent-masked staging root and the ranged read a preview
-#       stages
+#   ``storage_staging`` -- the ranged read a preview stages in the gateway's staging
 #   ``storage_versions`` -- version ids, batched deletes, and the version listing and
 #       erasure the retention sweep runs
 
 from __future__ import annotations
 
+import errno
 import importlib as _importlib
 import json
 import logging
 import mimetypes
 import os
 import re
+import shutil
 import stat
 import sys as _sys
 from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import quote
 
 from . import _facade_mirror
-from ._host import platform_compat
 from .storage_drive import _MAX_KEY_LEN, SECTION_PREFIXES, section_key
 from .storage_versions import (
     _DELETE_BATCH_MAX,
@@ -73,8 +77,7 @@ from .storage_versions import (
     _raise_on_delete_errors,
     validate_version_id,
 )
-from ._host import engine
-from ._host import AWSError, _checked
+from ._host import AWSError, _checked, aws_cli, run_aws
 from .aws_values import DEFAULT_REGION, trimmed_stderr
 
 logger = logging.getLogger(__name__)
@@ -144,7 +147,7 @@ def list_section(
     ]
     if token:
         args += ["--starting-token", token]
-    out = _checked(args, profile, action="s3:ListBucket", timeout=60)
+    out = _checked(args, profile, action="s3:ListBucket", timeout=60, region=region)
     data = json.loads(out or "{}")
 
     def _safe_name(name: str) -> str:
@@ -224,6 +227,7 @@ def list_library_folders(profile: str, region: str, bucket: str, *, account: str
         profile,
         action="s3:ListBucket",
         timeout=60,
+        region=region,
     )
     try:
         rows = json.loads(out or "[]") or []
@@ -291,6 +295,7 @@ def list_object_keys(profile: str, region: str, bucket: str, *, account: str) ->
         profile,
         action="s3:ListBucket",
         timeout=120,
+        region=region,
     )
     try:
         rows = json.loads(out or "[]") or []
@@ -338,42 +343,19 @@ def inline_content_type(key: str) -> str:
     return ""
 
 
-#: The body spelling that makes the CLI child read OUR descriptor instead of
-#: re-resolving a name. ``/dev/stdin`` is a symlink to ``/proc/self/fd/0`` on
-#: Linux and a character device with the same meaning on macOS, so the child
-#: opens whatever descriptor it inherited as fd 0 -- here, the descriptor this
-#: process opened and checked. The Linux sandbox is a user + mount namespace
-#: that bind-mounts empty directories over the trees it hides (see
-#: ``sandbox.wrap_argv``); it does not remount ``/proc`` or ``/dev``, and
-#: Seatbelt remounts nothing, so the spelling survives both backends.
-_DESCRIPTOR_BODY = "/dev/stdin"
-
-#: Whether the CLI can be handed a descriptor rather than a name for its body.
-#: Windows has no ``/dev/stdin``; that platform takes the pinned-name arm in
-#: :func:`put_file`, which is sound there for a reason POSIX cannot borrow -- a
-#: held directory handle blocks a rename of the directory and of every directory
-#: above it, so the name cannot be re-pointed while we hold it.
-_CAN_PASS_BODY_DESCRIPTOR = platform_compat.IS_POSIX
-
-
 def _assert_uploadable_handle(fd: int) -> os.stat_result:
-    """Refuse *fd* unless it is a regular file. The only check a HANDED-OVER fd gets.
+    """Refuse *fd* unless it is a regular file: the check on the HANDED-OVER fd itself.
 
     A caller that created its payload exclusively and has held the descriptor ever
     since has already established which inode this is, and holding it is what keeps
     that true: no rename, unlink or hard link can make a descriptor point somewhere
-    else. So the link count says nothing here, and re-checking it would be actively
-    wrong in both directions -- a same-UID process that merely UNLINKS the staging
-    name leaves the held inode at zero links, and one that adds a second name
-    leaves it at two, and in both cases the bytes about to be sent are still the
-    ones the caller built and measured. Refusing them would let anyone who can
-    write the staging directory cancel a scheduled backup by touching a name
-    nothing reads any more.
+    else. What its NAME reaches is a separate question, and :func:`_assert_same_file`
+    asks it, because the gateway sends the body by name.
 
-    ``S_ISREG`` is kept because it is about the descriptor's own kind rather than
-    about its names: a pipe or a character device handed here would make the upload
-    send an unbounded stream under a size taken from ``fstat``, which is a
-    correctness failure whatever its provenance.
+    ``S_ISREG`` is about the descriptor's own kind rather than about its names: a pipe
+    or a character device handed here would make the upload send an unbounded stream
+    under a size taken from ``fstat``, which is a correctness failure whatever its
+    provenance.
     """
     info = os.fstat(fd)
     if not stat.S_ISREG(info.st_mode):
@@ -393,6 +375,7 @@ def put_file(
     local_path: str,
     *,
     account: str,
+    staging: Any,
     timeout: int = 600,
     body_fd: int | None = None,
 ) -> str:
@@ -403,25 +386,25 @@ def put_file(
     on a versioned bucket the version id is the only thing identifying WHICH bytes
     under a key an uploader wrote.
 
-    **The bytes uploaded are one inode's, and it is the inode this function
-    checked.** The backup ARCHIVE is staged in a directory a same-UID process can
-    write, so on ``main`` a NAME handed to the CLI was resolved again: a size taken
-    from one resolution, the CLI's ``--body`` open from another, and a caller's own
-    fingerprint from a third were three answers about three moments, and a process
-    that replaced the file between any two of them made the object carry bytes
-    nothing checked -- off-host, unattended, with no recall. So the archive callers
-    now open the file ONCE, check the descriptor, and hand it over as *body_fd*; the
-    size, the fingerprints and the upload all read that one descriptor.
+    *local_path* is a file inside *staging*, a live ``ctx.aws_cli.staging`` directory:
+    private, owner-only and pinned under the gateway's masked staging root, and the one
+    place the gateway lets its CLI read a body from. The gateway checks the name is a
+    single-linked regular file there, and on POSIX opens it itself and hands the CLI
+    that descriptor (``--body /dev/stdin``), so the CLI resolves no path; on Windows the
+    CLI gets the name, which the pinned directory keeps in place.
 
-    *body_fd* lets a caller that has already opened and checked the payload hand
-    that same descriptor over, so its own measurements and this upload describe
-    one inode rather than two resolutions that agreed. It stays the caller's to
-    close. The backup archive and the snapshot payload hand over a descriptor their
-    producer pinned with :func:`kiro_crew...backup._open_pinned_archive_fd`
-    (O_NOFOLLOW + S_ISREG + st_nlink == 1 + owner, plus a Windows deny-write open).
-    Omitted, the body is the bare NAME -- the path the label sidecar, the library
-    push and the drive spool take. Those bodies are held only by the name, not by a
-    checked descriptor.
+    **The bytes uploaded are one inode's, and it is the inode this function
+    checked.** *body_fd* lets a caller that has already opened and checked the payload
+    hand that descriptor over, so its own measurements and this upload describe one
+    inode: the size is taken from it, and :func:`_assert_same_file` confirms the name
+    the gateway is handed reaches it, both right before the transfer (a swap there is
+    refused with nothing sent) and after it (a swap racing the gateway's own open is
+    reported, and the upload is not claimed). It stays the caller's to close.
+    The backup archive and the snapshot payload hand over a descriptor their producer
+    pinned with :func:`kiro_crew...backup._open_pinned_archive_fd` (O_NOFOLLOW +
+    S_ISREG + st_nlink == 1 + owner, plus a Windows deny-write open). Omitted, the body
+    is the bare NAME -- the path the label sidecar, the library push and the drive
+    spool take.
 
     ``s3api put-object`` rather than ``s3 cp``: the high-level ``aws s3`` commands
     do not accept ``--expected-bucket-owner`` (checked against their own help
@@ -439,67 +422,19 @@ def put_file(
     ``mimetypes`` cannot place keeps the S3 default rather than guessing.
     """
     if body_fd is None:
-        # No descriptor handed over: a bare-name body (the label sidecar, the library
-        # push, the drive spool). The size is taken from the name and the name is the
-        # CLI's ``--body``. These bodies are held only by the name; the descriptor
-        # pin is used for the backup ARCHIVE, which the archive callers hand over via
-        # ``body_fd``.
         size = os.path.getsize(local_path)
-        if size > _MAX_PINNED_TRANSFER_BYTES:
-            raise AWSError(
-                f"{size} bytes exceeds the {_MAX_PINNED_TRANSFER_BYTES}-byte limit for a "
-                "single owner-pinned upload; refusing rather than transferring without "
-                "the bucket-owner check"
-            )
-        args = [
-            "s3api",
-            "put-object",
-            "--bucket",
-            bucket,
-            "--key",
-            section_key(section, key),
-            "--body",
-            local_path,
-        ]
-        content_type = inline_content_type(key)
-        if content_type:
-            args += ["--content-type", content_type]
-        args += ["--expected-bucket-owner", account]
-        args += ["--output", "json"]
-        out = _checked(args, profile, action="s3:PutObject", timeout=timeout)
-        return _put_version_id(out)
-
-    # A descriptor handed over by the caller: the backup archive / snapshot payload,
-    # pinned by its producer with ``_open_pinned_archive_fd`` (O_NOFOLLOW + S_ISREG +
-    # st_nlink == 1 + owner, plus a Windows deny-write open). The size, the caller's
-    # fingerprints and this upload all read THAT one descriptor, so no step
-    # re-resolves the name. The content is NOT held unrewritable in place against a
-    # same-UID writer for the whole transfer: the descriptor fixes which inode the
-    # name reaches, not that its bytes cannot be rewritten under it.
-    fd = body_fd
-    _assert_uploadable_handle(fd)
-    size = os.fstat(fd).st_size
+    else:
+        # The size, the caller's fingerprints and the check after the transfer all
+        # read THIS descriptor. It fixes which inode the name reaches, not that its
+        # bytes cannot be rewritten in place under it.
+        _assert_uploadable_handle(body_fd)
+        size = os.fstat(body_fd).st_size
     if size > _MAX_PINNED_TRANSFER_BYTES:
         raise AWSError(
             f"{size} bytes exceeds the {_MAX_PINNED_TRANSFER_BYTES}-byte limit for a "
             "single owner-pinned upload; refusing rather than transferring without "
             "the bucket-owner check"
         )
-    if _CAN_PASS_BODY_DESCRIPTOR:
-        # POSIX: hand the descriptor to the child as its stdin and spell ``--body``
-        # as ``/dev/stdin``, so the CLI resolves no path at all. Set the position to
-        # 0 first -- it arrives wherever the caller's last fingerprint read left it,
-        # and an upload started mid-file would send a truncated object.
-        body = _DESCRIPTOR_BODY
-        stdin_fd: int | None = fd
-        os.lseek(fd, 0, os.SEEK_SET)
-    else:
-        # Windows (no ``/dev/stdin``): the CLI re-resolves the NAME, held by the
-        # caller's pinned directory (a pinned directory can be neither renamed nor
-        # deleted) and the producer's deny-write open on the file. ``_assert_same_file``
-        # below is the post-transfer inode backstop.
-        body = local_path
-        stdin_fd = None
     args = [
         "s3api",
         "put-object",
@@ -508,7 +443,7 @@ def put_file(
         "--key",
         section_key(section, key),
         "--body",
-        body,
+        local_path,
     ]
     content_type = inline_content_type(key)
     if content_type:
@@ -518,23 +453,31 @@ def put_file(
     # below would otherwise become a no-op on a machine whose ~/.aws/config sets
     # `output = text`, and this caller needs the response, not just the exit code.
     args += ["--output", "json"]
+    if body_fd is not None:
+        # The gateway sends the NAME, so the name must reach the checked inode now,
+        # before anything leaves.
+        _assert_same_file(body_fd, local_path, sent=False)
     out = _checked(
         args,
         profile,
         action="s3:PutObject",
         timeout=timeout,
-        stdin_fd=stdin_fd,
+        region=region,
+        staging=staging,
     )
-    if not _CAN_PASS_BODY_DESCRIPTOR:
-        _assert_same_file(fd, local_path)
+    if body_fd is not None:
+        _assert_same_file(body_fd, local_path)
     return _put_version_id(out)
 
 
-def _assert_same_file(fd: int, local_path: str) -> None:
+def _assert_same_file(fd: int, local_path: str, *, sent: bool = True) -> None:
     """Refuse unless *local_path* still names the file *fd* holds.
 
-    Only the pinned-name arm needs this, and it is a BACKSTOP rather than the
-    protection: the deny-write guard taken before the transfer is what stops the
+    The gateway sends the body by NAME (it opens the name itself on POSIX, and the
+    CLI opens it on Windows), so this runs before and after every transfer of a held
+    descriptor; *sent* says which. Before, a refusal means nothing was sent. After,
+    it is a BACKSTOP rather than the protection: the masked, pinned staging directory
+    and, on Windows, the deny-write guard taken before the transfer are what stop the
     bytes changing, and this says whether the NAME still reaches the same inode. It
     cannot do more than report -- the bytes are already in the bucket by the time it
     runs -- but reporting is worth having, because the alternative is recording a
@@ -547,18 +490,24 @@ def _assert_same_file(fd: int, local_path: str) -> None:
     was sent.
     """
     held = os.fstat(fd)
+    when = "after the transfer" if sent else "before the transfer"
     try:
         landed = os.stat(local_path)
     except OSError as exc:
-        raise AWSError(
-            f"the upload body could not be re-checked after the transfer: {exc.strerror}"
-        ) from exc
+        raise AWSError(f"the upload body could not be re-checked {when}: {exc.strerror}") from exc
     if (landed.st_dev, landed.st_ino) != (held.st_dev, held.st_ino):
+        if not sent:
+            raise AWSError(
+                "the upload body was replaced before the transfer, so it is not the file "
+                "that was checked; nothing was uploaded"
+            )
         raise AWSError(
             "the upload body was replaced during the transfer, so the object now in the "
             "bucket may not be the file that was checked"
         )
     if landed.st_nlink != 1:
+        if not sent:
+            raise AWSError("the upload body was linked elsewhere; nothing was uploaded")
         raise AWSError("the upload body was linked elsewhere during the transfer")
 
 
@@ -638,7 +587,12 @@ def get_file(
     does, because for it an unusable recorded id is a refusal to report, not an
     error to surface.
 
-    ``dest_path`` stays LAST in the argv: ``s3api get-object`` takes the output file
+    The CLI writes only inside a ``ctx.aws_cli.staging`` directory, so the object lands
+    there first, under a name the gateway checks is absent, and is then moved onto
+    ``dest_path`` (copied when the two are on different file systems). Nothing of it
+    outlives the call in the staging directory.
+
+    The output file stays LAST in the argv: ``s3api get-object`` takes it
     positionally, so an option inserted after it would not be read as an option.
     """
     args = [
@@ -657,22 +611,41 @@ def get_file(
             # would send a reader to the wrong place.
             raise ValueError(f"refusing to fetch by version id: {err}")
         args += ["--version-id", version]
-    args += [
-        "--expected-bucket-owner",
-        account,
-        dest_path,
-    ]
-    _checked(
-        args,
-        profile,
-        # A version-pinned GetObject is authorized against `s3:GetObjectVersion`,
-        # a DIFFERENT action from `s3:GetObject`. `_checked` renders the action
-        # name as the remediation hint on AccessDenied, so reporting the
-        # unversioned one here sends the reader to add a permission they already
-        # hold and be denied again.
-        action="s3:GetObjectVersion" if version else "s3:GetObject",
-        timeout=timeout,
-    )
+    with aws_cli().staging("drive-get-") as staged:
+        landing = os.path.join(str(staged.path), "object")
+        args += [
+            "--expected-bucket-owner",
+            account,
+            landing,
+        ]
+        _checked(
+            args,
+            profile,
+            # A version-pinned GetObject is authorized against `s3:GetObjectVersion`,
+            # a DIFFERENT action from `s3:GetObject`. `_checked` renders the action
+            # name as the remediation hint on AccessDenied, so reporting the
+            # unversioned one here sends the reader to add a permission they already
+            # hold and be denied again.
+            action="s3:GetObjectVersion" if version else "s3:GetObject",
+            timeout=timeout,
+            region=region,
+            staging=staged,
+        )
+        _deliver(landing, dest_path)
+
+
+def _deliver(landing: str, dest_path: str) -> None:
+    """Move the downloaded *landing* file onto *dest_path*, replacing it.
+
+    A rename where both are on one file system, which the data home normally is; a
+    copy otherwise, so a data home whose staging root is mounted apart still restores.
+    """
+    try:
+        os.replace(landing, dest_path)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        shutil.copyfile(landing, dest_path)
 
 
 def copy_object(
@@ -719,6 +692,7 @@ def copy_object(
         profile,
         action="s3:PutObject",
         timeout=timeout,
+        region=region,
     )
 
 
@@ -740,6 +714,7 @@ def delete_key(
         ],
         profile,
         action="s3:DeleteObject",
+        region=region,
     )
 
 
@@ -786,6 +761,7 @@ def create_folder(
         ],
         profile,
         action="s3:PutObject",
+        region=region,
     )
 
 
@@ -851,7 +827,7 @@ def delete_prefix(
             "--output",
             "json",
         ]
-        out = _checked(list_args, profile, action="s3:ListBucket", timeout=60)
+        out = _checked(list_args, profile, action="s3:ListBucket", timeout=60, region=region)
         try:
             data = json.loads(out or "{}")
         except json.JSONDecodeError:
@@ -898,6 +874,7 @@ def delete_prefix(
                 ],
                 profile,
                 action="s3:DeleteObject",
+                region=region,
             )
             # DeleteObjects reports per-key failures INSIDE a 200 response, so
             # the CLI exits 0 and _checked (which raises only on rc != 0) sees
@@ -954,7 +931,7 @@ def head_object_meta(
     render nor download). Same absent/raise contract as ``object_exists``: only
     an S3 404 reads as ``None``; anything else raises.
     """
-    rc, out, err = engine.run_aws(
+    rc, out, err = run_aws(
         [
             "s3api",
             "head-object",
@@ -969,6 +946,7 @@ def head_object_meta(
         ],
         profile,
         timeout=30,
+        region=region,
     )
     if rc == 0:
         try:
@@ -1003,11 +981,11 @@ def presign(
             f"s3://{bucket}/{section_key(section, key)}",
             "--expires-in",
             str(expires),
-            "--region",
-            region or DEFAULT_REGION,
         ],
         profile,
         action="s3:GetObject",
+        # Signed for one region: an empty one is the engine default, as before.
+        region=region or DEFAULT_REGION,
     )
     url = (out or "").strip()
     if not url.startswith("https://"):
@@ -1044,6 +1022,7 @@ def usage(profile: str, region: str, bucket: str, *, account: str) -> dict[str, 
         profile,
         action="s3:ListBucket",
         timeout=120,
+        region=region,
     )
     try:
         rows = json.loads(out or "[]") or []
@@ -1133,7 +1112,7 @@ def search_keys(
         ]
         if token:
             args += ["--starting-token", token]
-        out = _checked(args, profile, action="s3:ListBucket", timeout=60)
+        out = _checked(args, profile, action="s3:ListBucket", timeout=60, region=region)
         data = json.loads(out or "{}")
         for obj in data.get("Contents", []) or []:
             key = obj.get("Key", "")
@@ -1199,11 +1178,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from .storage_staging import (  # noqa: F401
         _S3_INVALID_RANGE_CODE,
         _STAGING_READ_CHUNK,
-        STAGING_DIR_LEAF,
-        _preview_staging_parent,
         get_object_head_bytes,
-        pinned_staging,
-        staging_root,
     )
     from .storage_versions import (  # noqa: F401
         _DELETE_PAYLOAD_MAX_BYTES,
@@ -1219,12 +1194,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
-    from ._host import data_home  # noqa: F401
-    from ._host import _harden_bucket  # noqa: F401
-    from ._host import is_link_or_junction  # noqa: F401
-    from ._host import carveout_shadowed_by_foreign_mask  # noqa: F401
-    from ._host import crew_home_visible_spellings  # noqa: F401
-    from ._host import effective_sandbox_mode  # noqa: F401
     from .aws_values import DENY_INSECURE_TRANSPORT_SID  # noqa: F401
     from .aws_values import TAG_MANAGED  # noqa: F401
     from .aws_values import deny_insecure_transport_statement  # noqa: F401
