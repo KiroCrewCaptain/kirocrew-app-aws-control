@@ -29,6 +29,7 @@ from aws_control_backup_retention_helpers import (
     _version,
     _write_account,
 )
+from harness import gateway_snapshot
 
 from backend import backup, storage
 from kiro_crew.apps import backend_sdk
@@ -644,9 +645,6 @@ class TestOrdering:
             (Path(argv[0]) / "kirocrew-snapshot-20260101T000000Z.tar.gz").write_bytes(b"payload")
             return 0
 
-        monkeypatch.setattr(backup, "snapshot_main", fake_snapshot)
-        monkeypatch.setattr(backup.snapshot, "prepare_redacted_copy", lambda *a, **k: None)
-
         parent = mock.Mock()
         monkeypatch.setattr(backup.storage, "put_file", parent.put_file)
         monkeypatch.setattr(backup, "_record_run", parent._record_run)
@@ -654,7 +652,10 @@ class TestOrdering:
         monkeypatch.setattr(backup, "_prune_remote_archives", parent._prune)
         parent._record_run.return_value = {"key": "k"}
 
-        backup.run_snapshot_backup(ACCOUNT, PROFILE, REGION, BUCKET, caller=backup.CALLER_SCHEDULED)
+        with gateway_snapshot(fake_snapshot):
+            backup.run_snapshot_backup(
+                ACCOUNT, PROFILE, REGION, BUCKET, caller=backup.CALLER_SCHEDULED
+            )
         names = [name for name, _, _ in parent.mock_calls]
         assert names == ["put_file", "_record_run", "_publish_label", "_prune"]
 
@@ -669,14 +670,13 @@ class TestOrdering:
             (Path(argv[0]) / "kirocrew-snapshot-20260101T000000Z.tar.gz").write_bytes(b"payload")
             return 0
 
-        monkeypatch.setattr(backup, "snapshot_main", fake_snapshot)
-        monkeypatch.setattr(backup.snapshot, "prepare_redacted_copy", lambda *a, **k: None)
         sweep = mock.Mock()
         monkeypatch.setattr(backup, "_prune_remote_archives", sweep)
 
-        record = backup.run_snapshot_backup(
-            ACCOUNT, PROFILE, REGION, BUCKET, caller=backup.CALLER_SCHEDULED
-        )
+        with gateway_snapshot(fake_snapshot):
+            record = backup.run_snapshot_backup(
+                ACCOUNT, PROFILE, REGION, BUCKET, caller=backup.CALLER_SCHEDULED
+            )
         args = sweep.call_args.args
         assert args[4] == backup.KIND_SNAPSHOT
         assert args[5] == INSTALL

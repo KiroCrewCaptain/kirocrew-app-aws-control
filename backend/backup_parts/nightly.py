@@ -297,11 +297,10 @@ def record_nightly_failure(
         "since": "",
         # This value EGRESSES -- :func:`nightly_failures` serves it and the backup status
         # route publishes it as ``nightlyFailures`` -- and its text is not ours: it is
-        # ``str(exc)`` from whatever failed, which on this path includes
-        # ``snapshot.RedactionFailed``, whose message embeds file names out of the bundle.
-        # ``snapshot._safe_name`` makes those PRINTABLE and says so; credential-free is a
-        # different job it does not do. So this takes the same pipeline a foreign-authored
-        # label takes, at a diagnostic's bound. Control characters go first (they survive
+        # ``str(exc)`` from whatever failed, which can carry a path, an AWS CLI message
+        # or a file name out of an archive, none of them made credential-free for this
+        # (a refused gateway export says only its code). So this takes the same
+        # pipeline a foreign-authored label takes, at a diagnostic's bound. Control characters go first (they survive
         # the scrub), the scrub runs before the bound (truncating first can cut a
         # credential mid-token and leave a partial secret the redactor cannot match), and a
         # non-string or unrenderable message, or one the scrub cannot run over, stores
@@ -791,8 +790,8 @@ def scheduled_snapshot_blocked_code(*, scheduled_account: bool) -> Optional[str]
     exactly one condition where that one carries three. The snapshot kind has no
     capability gate -- :func:`kind_unavailable_reason` answers ``None`` for it on
     every platform -- and no redaction gap, because :func:`run_snapshot_backup`
-    routes its payload through its own redaction seam and so honours the switch
-    rather than standing down. What remains is the account condition: the grant is
+    uploads the gateway's export, which the gateway redacts every time. What remains
+    is the account condition: the grant is
     recorded per account by :func:`set_nightly` while the loop resolves one
     account, so a snapshot grant switched on while viewing a non-default account is
     authorized and unreachable at once.

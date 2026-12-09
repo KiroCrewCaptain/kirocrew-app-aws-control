@@ -24,6 +24,7 @@ from typing import Any
 from unittest import mock
 
 import pytest
+from harness import gateway_snapshot
 
 from kiro_crew import platform_compat
 from backend import backup, storage
@@ -568,8 +569,7 @@ class TestBackupRunsWithoutASealedMemfd:
             return "{}"
 
         with (
-            mock.patch.object(backup, "snapshot_main", side_effect=fake_snapshot),
-            mock.patch.object(backup.snapshot, "prepare_redacted_copy", return_value=None),
+            gateway_snapshot(fake_snapshot),
             mock.patch.object(storage, "_checked", fake_checked),
             mock.patch.object(backup, "_authorize_upload"),
             mock.patch.object(backup, "_publish_label"),

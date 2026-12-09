@@ -19,6 +19,9 @@
 * The key registry and the artifact library are read and edited through
   ``ctx.aws_profiles`` and ``ctx.artifact_library``, under the manifest's
   ``permissions.hostData``; a refusal answers with its reason code.
+* The snapshot backup's archive is the gateway's redacted export
+  (``ctx.host_exports``, under ``hostData`` ``export.snapshot``); without the seam
+  the backup is refused.
 * The AWS CLI, its identity probe and its paid-service consent come from
   ``ctx.aws_cli``: a ticket serves only the scope that asked for it, and a job
   thread asks on the gateway's loop or not at all.
@@ -274,11 +277,16 @@ class TestHostDataSeams:
     """The key registry and the artifact library come from the gateway, as declared."""
 
     def test_the_manifest_declares_what_the_seams_are_called_for(self):
-        assert {"awsProfiles.read", "awsProfiles.edit", "artifacts.read"} <= (
-            harness.declared_host_data()
-        )
+        assert {
+            "awsProfiles.read",
+            "awsProfiles.edit",
+            "artifacts.read",
+            "export.snapshot",
+        } <= harness.declared_host_data()
 
-    @pytest.mark.parametrize("accessor", ["aws_profiles", "artifact_library", "aws_cli"])
+    @pytest.mark.parametrize(
+        "accessor", ["aws_profiles", "artifact_library", "aws_cli", "host_exports"]
+    )
     def test_a_host_without_the_seam_refuses(self, bound_ctx, accessor):
         _host.bind(harness.make_ctx(**{accessor: None}))
         try:
