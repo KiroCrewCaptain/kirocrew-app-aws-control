@@ -1,9 +1,10 @@
 """Account center — aggregate the deploy profile registry by AWS account.
 
-The registry (``deploy/profiles.py``) is profile-shaped: a flat list of
-``{name, region, account, verified_at, note}`` entries. The portal is
-account-shaped: an account owns one or more profiles ("keys"), and the page
-shows one row per account. This module is the fold between the two.
+The registry (``deploy/profiles.py``, read through the gateway's
+``ctx.aws_profiles``) is profile-shaped: a flat list of ``{name, region,
+account}`` entries. The portal is account-shaped: an account owns one or more
+profiles ("keys"), and the page shows one row per account. This module is the
+fold between the two.
 
 Everything here is read-only against AWS and free: the only call made is
 ``sts:GetCallerIdentity`` (via :func:`kiro_crew.aws_consent.probe_identity`,
@@ -31,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ._host import aws_consent
+from ._host import aws_profiles
 from ._host import engine
 from ._host import profiles as deploy_profiles
 from ._host import LoopBoundLock
@@ -230,7 +232,7 @@ async def configured_region(name: str) -> str:
 
     Registration needs this and must not substitute a default for it. A profile
     configured for eu-central-1 registered with an empty region falls back to
-    ``DEFAULT_REGION`` in ``make_entry``, and the drive bucket then gets created
+    ``DEFAULT_REGION`` when the gateway adds it, and the drive bucket then gets created
     in the WRONG region -- a mistake that is expensive to undo once objects
     exist. Unlike the account id (which is whatever a live probe resolves, so
     guessing it would seed a stale mapping), the region is a value the profile
@@ -325,9 +327,11 @@ async def _fold_profile(
 
 
 async def _build_snapshot(*, refresh: bool = False) -> dict[str, Any]:
-    reg = await asyncio.to_thread(deploy_profiles.load_registry)
-    default_name = reg.get("default", "")
-    entries = reg.get("profiles", [])
+    # The gateway's read of the registry (``ctx.aws_profiles``): each entry's name,
+    # region and recorded account, and the default.
+    reg = await asyncio.to_thread(aws_profiles().registry)
+    default_name = reg["default"]
+    entries = reg["profiles"]
 
     sem = asyncio.Semaphore(_PROBE_CONCURRENCY)
 
@@ -490,7 +494,7 @@ async def resolve_consent_target() -> tuple[str, str] | None:
     resolved = await resolve_default_account_profile()
     if resolved is not None:
         return resolved
-    fallback = await asyncio.to_thread(deploy_profiles.resolve_profile, "")
+    fallback = await asyncio.to_thread(aws_profiles().resolve, "")
     if fallback is None:
         return None
     return _safe_field(fallback[0]), _safe_field(fallback[1])

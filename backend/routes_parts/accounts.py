@@ -9,6 +9,7 @@ import os
 from aiohttp import web
 
 from .._host import aws_consent
+from .._host import aws_profiles
 from .. import accounts as accounts_mod
 from .. import backup as backup_mod
 from .. import costs as costs_mod
@@ -22,9 +23,7 @@ from .common import (
     _safe_error,
     _unavailable,
     _unsupported,
-    logger,
 )
-from .._host import profiles as deploy_profiles
 from .._host import AWSError
 
 # --------------------------------------------------------------------------
@@ -46,18 +45,18 @@ async def _handle_reconnect_plan(request: web.Request) -> web.Response:
     """Classification + guidance, no action. Registered profiles only, so
     attacker-shaped names are never echoed into a guidance card."""
     name = request.match_info.get("name", "")
-    reg = await asyncio.to_thread(deploy_profiles.load_registry)
-    entry = deploy_profiles.get_entry(reg, name)
-    if entry is None:
+    reg = await asyncio.to_thread(aws_profiles().registry)
+    if name not in {p["name"] for p in reg["profiles"]}:
         return _not_found("unknown profile", "unknown_profile")
     kind = await accounts_mod.classify_profile(name)
     plan = accounts_mod.reconnect_plan(kind, name)
     return web.json_response(plan)
 
 
-#: Ceiling on registered profiles, matching the deploy registry's own cap. The
-#: portal must not be the surface that grows the registry past what deploy will
-#: accept, or a profile registered here becomes unusable there.
+#: Ceiling on registered profiles, matching the deploy registry's own cap, which the
+#: gateway enforces on every add. The portal must not be the surface that grows the
+#: registry past what deploy will accept, or a profile registered here becomes
+#: unusable there.
 _MAX_REGISTERED = 50
 
 
@@ -78,14 +77,15 @@ async def _handle_profiles_available(request: web.Request) -> web.Response:  # n
     showed the REGISTERED set, and nothing on the page listed what else exists,
     so an operator with many local profiles had no way in.
 
-    Names only, and not read from disk -- ``discover_aws_profiles`` shells
+    Names only, and not read from disk -- the gateway's ``discover`` shells
     ``aws configure list-profiles``, which enumerates the sections itself, so no
     credential file is ever opened here. The call is local and free, so it needs
     no consent gate. Names still go through the redactor: a profile name is
     operator-authored text on a display path, the same reason the account
     snapshot redacts its own.
     """
-    available = await asyncio.to_thread(deploy_profiles.discover_aws_profiles)
+    profiles = aws_profiles()
+    available = await asyncio.to_thread(profiles.discover)
     # Discovery is POSIX-only, so the two reasons it returns nothing get
     # different answers. On Windows the platform is the more useful thing to
     # report and the payload already carries it, so that case keeps its 200 and
@@ -101,8 +101,8 @@ async def _handle_profiles_available(request: web.Request) -> web.Response:  # n
             "could not list this machine's AWS profiles",
             "profiles_unavailable",
         )
-    reg = await asyncio.to_thread(deploy_profiles.load_registry)
-    registered = {str(p.get("name", "")) for p in reg.get("profiles", [])}
+    reg = await asyncio.to_thread(profiles.registry)
+    registered = {p["name"] for p in reg["profiles"]}
     rows = [
         {"name": accounts_mod._safe_field(name), "registered": name in registered}
         for name in (available or [])
@@ -141,11 +141,16 @@ async def _handle_profiles_register(request: web.Request) -> web.Response:
     * The registry cap is enforced across the whole batch, so a partial batch
       registers the prefix that fits rather than silently overflowing.
 
+    The write is the gateway's (``ctx.aws_profiles.add``): it holds the registry's
+    lock across the read, the change and the save, checks the names against the
+    AWS CLI's own listing again, and keeps the registry's cap. A name asked for
+    twice is registered once and counted once as skipped, as before.
+
     Registration records NO account id: the account is whatever a live identity
     probe resolves, and writing a guessed one would seed the very stale mapping
     the drive routes re-probe to avoid. The REGION is the opposite case and is
     recorded: it is a value the profile states about itself, and leaving it empty
-    makes ``make_entry`` substitute ``DEFAULT_REGION``, which would create the
+    makes the registry substitute its default region, which would create the
     drive bucket in the wrong region for any profile configured elsewhere.
     """
     body = await _body(request)
@@ -154,7 +159,8 @@ async def _handle_profiles_register(request: web.Request) -> web.Response:
         return _bad_request("names must be a non-empty list", "invalid_names")
     requested = [str(n) for n in raw][:_MAX_REGISTERED]
 
-    discovered = await asyncio.to_thread(deploy_profiles.discover_aws_profiles)
+    profiles = aws_profiles()
+    discovered = await asyncio.to_thread(profiles.discover)
     if discovered is None:
         # Nothing can be checked against a scan that did not run, and refusing
         # the names as absent is the one answer the operator cannot act on: the
@@ -188,34 +194,20 @@ async def _handle_profiles_register(request: web.Request) -> web.Response:
     if any(not aws_consent._PROFILE_RE.match(n) for n in requested):
         return _bad_request("a profile name is not in the accepted form", "invalid_names")
 
-    # Read each profile's own declared region BEFORE taking the registry lock:
+    # The gateway refuses a name listed twice, so each goes once, in order.
+    names = list(dict.fromkeys(requested))
+    # Read each profile's own declared region BEFORE the registry lock is taken:
     # these are subprocess round trips and must not be held under it.
-    regions = {n: await accounts_mod.configured_region(n) for n in requested}
+    regions = {n: await accounts_mod.configured_region(n) for n in names}
 
-    added: list[str] = []
-    skipped: list[str] = []
-
-    def _mutate() -> None:
-        with deploy_profiles.locked_registry() as reg:
-            existing = {str(p.get("name", "")) for p in reg.get("profiles", [])}
-            for name in requested:
-                if name in existing:
-                    skipped.append(name)
-                    continue
-                if len(reg["profiles"]) >= _MAX_REGISTERED:
-                    skipped.append(name)
-                    continue
-                reg["profiles"].append(deploy_profiles.make_entry(name, regions.get(name, "")))
-                existing.add(name)
-                added.append(name)
-            if not reg.get("default") and reg["profiles"]:
-                reg["default"] = reg["profiles"][0]["name"]
-
-    await asyncio.to_thread(_mutate)
+    result = await asyncio.to_thread(profiles.add, names, regions)
+    added = len(result["added"])
     # The snapshot is TTL-cached, so without this the page the operator just
     # registered from would keep showing the old set for up to five minutes.
     accounts_mod.invalidate_cache()
-    return web.json_response({"added": len(added), "skipped": len(skipped)})
+    # Every requested name not added is skipped: already registered, past the cap,
+    # or a repeat of one earlier in the batch.
+    return web.json_response({"added": added, "skipped": len(requested) - added})
 
 
 async def _handle_profiles_unregister(request: web.Request) -> web.Response:
@@ -230,19 +222,20 @@ async def _handle_profiles_unregister(request: web.Request) -> web.Response:
     render unchanged when the key is registered again.
 
     Names are validated against the shared profile pattern but NOT against
-    ``discover_aws_profiles``: a profile already deleted from ``~/.aws`` is
+    ``ctx.aws_profiles.discover``: a profile already deleted from ``~/.aws`` is
     exactly the stale entry the operator most wants gone.
 
-    Every consent grant naming a removed profile is withdrawn BEFORE the
-    registry entry goes, so a later re-registration under the same name
-    starts unconsented even when the request dies between the two writes: a
-    withdrawal that fails leaves the profile registered and the operator
-    retries, whereas the reverse order would leave an unregistered profile
-    still holding an authorization. A grant re-recorded for the profile after
-    the withdrawal but before the registry write is inert on its own -- every
-    AWS Control call resolves account-to-profile through the registry, and the
-    deploy engine refuses an unregistered profile -- and the operator can see
-    and withdraw it from the usage receipts.
+    The removal is the gateway's (``ctx.aws_profiles.remove``). Inside the
+    registry's lock, and from the registry that lock read, it withdraws every
+    consent grant naming a profile it is about to remove BEFORE it saves the
+    registry, so a later re-registration under the same name starts unconsented
+    even when the request dies between the two writes: a withdrawal that fails
+    leaves the profile registered (500 ``consent_unwritable``) and the operator
+    retries, whereas the reverse order would leave an unregistered profile still
+    holding an authorization. A grant recorded for the profile after the removal
+    is inert on its own -- every AWS Control call resolves account-to-profile
+    through the registry, and the deploy engine refuses an unregistered profile --
+    and the operator can see and withdraw it from the usage receipts.
     """
     body = await _body(request)
     raw = body.get("names")
@@ -253,56 +246,28 @@ async def _handle_profiles_unregister(request: web.Request) -> web.Response:
         return _bad_request("a profile name is not in the accepted form", "invalid_names")
 
     targets = set(requested)
-    removed: list[str] = []
-    skipped: list[str] = []
-
-    def _mutate() -> None:
-        with deploy_profiles.locked_registry() as reg:
-            kept: list[dict[str, str]] = []
-            for entry in reg.get("profiles", []):
-                name = str(entry.get("name", ""))
-                if name in targets:
-                    removed.append(name)
-                else:
-                    kept.append(entry)
-            skipped.extend(sorted(targets - set(removed)))
-            reg["profiles"] = kept
-            # The default must keep naming a registered profile: the nightly
-            # backup and the deploy engine both resolve through it.
-            if reg.get("default") not in {str(p.get("name", "")) for p in kept}:
-                reg["default"] = str(kept[0].get("name", "")) if kept else ""
-
-    registered = {
-        str(p.get("name", ""))
-        for p in (await asyncio.to_thread(deploy_profiles.load_registry)).get("profiles", [])
-    }
-    if not targets & registered:
+    profiles = aws_profiles()
+    reg = await asyncio.to_thread(profiles.registry)
+    if not targets & {p["name"] for p in reg["profiles"]}:
         # A registry that never held any of the names has nothing to remove;
         # the names are caller-supplied and are deliberately not echoed.
         return _not_found("no such registered profile", "unknown_profile")
 
-    withdrawn: list[str] = []
-    for name in sorted(targets & registered):
-        try:
-            withdrawn.extend(await asyncio.to_thread(aws_consent.revoke_for_profile, name))
-        except (OSError, ValueError):
-            # The consent store could not be read (or parsed) or rewritten, so the
-            # profile is left registered rather than removed while a grant it
-            # names may still be on disk. 500, not 502: no AWS call was made, and
-            # the fix is local (the store's file).
-            logger.warning(
-                "consent withdrawal failed for profile %r; profile left registered", name
-            )
-            return web.json_response(
-                {"error": "consent could not be withdrawn", "code": "consent_unwritable"},
-                status=500,
-            )
-    await asyncio.to_thread(_mutate)
+    # The gateway re-points the default at the first kept profile when it named a
+    # removed one: the nightly backup and the deploy engine both resolve through it.
+    # A withdrawal it cannot write refuses with ``consent_unwritable`` (500, not 502:
+    # no AWS call was made, and the fix is the consent store's local file), having
+    # removed nothing.
+    result = await asyncio.to_thread(profiles.remove, sorted(targets))
     # Same TTL cache as registration: the page must not show a removed key for
     # up to five minutes after the operator removed it.
     accounts_mod.invalidate_cache()
     return web.json_response(
-        {"removed": len(removed), "skipped": len(skipped), "consentWithdrawn": sorted(withdrawn)}
+        {
+            "removed": len(result["removed"]),
+            "skipped": len(result["skipped"]),
+            "consentWithdrawn": result["consentWithdrawn"],
+        }
     )
 
 
@@ -341,7 +306,6 @@ async def _handle_costs(request: web.Request) -> web.Response:
 
 
 async def _handle_iam_policy(request: web.Request) -> web.Response:
-    from .._host import iam
-
-    policy = await asyncio.to_thread(iam.policy_json, tier="drive")
+    # The drive-tier policy text, rendered by the gateway (``ctx.aws_profiles``).
+    policy = await asyncio.to_thread(aws_profiles().drive_policy)
     return web.json_response({"policy": policy})

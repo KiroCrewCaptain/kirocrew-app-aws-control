@@ -8,20 +8,27 @@ prefix, so a test request uses the URL a dashboard request uses.
 
 :func:`make_ctx` builds the context at App Kit level 2 with the host's real
 ``AuditSDK`` and ``ScrubSDK`` (Kiro Crew is a pinned test dependency), the host's
-own owner gate, and a lifecycle whose ``is_enabled`` asks the host's install
-record, so a fresh test home reads the app as off, as it did for the built-in.
+own owner gate, a lifecycle whose ``is_enabled`` asks the host's install
+record, so a fresh test home reads the app as off, as it did for the built-in,
+and the host's real ``ctx.aws_profiles`` and ``ctx.artifact_library``, which
+:func:`host_data_granted` admits as an install whose owner approved this
+manifest's ``permissions.hostData``.
 """
 
 from __future__ import annotations
 
+import contextlib
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
+from unittest import mock
 
 from aiohttp import web
 
 APP_NAME = "aws-control"
 PREFIX = f"/api/apps/{APP_NAME}"
+APP_JSON = Path(__file__).resolve().parents[1] / "app.json"
 
 
 class FakeHealth:
@@ -62,6 +69,8 @@ class FakeCtx:
     job: Any = None
     lifecycle: Any = None
     http_app: Any = None
+    aws_profiles: Any = None
+    artifact_library: Any = None
     health: FakeHealth = field(default_factory=FakeHealth)
     fixed_data_dir: Path | None = None
 
@@ -86,16 +95,113 @@ class FakeCtx:
 
 
 def make_ctx(**overrides: Any) -> FakeCtx:
+    from kiro_crew.apps.artifact_library_sdk import ArtifactLibrarySDK
     from kiro_crew.apps.audit_sdk import AuditSDK
+    from kiro_crew.apps.aws_profiles_sdk import AwsProfilesSDK
     from kiro_crew.apps.scrub_sdk import ScrubSDK
 
     values: dict[str, Any] = {
         "scrub": ScrubSDK(),
         "audit": AuditSDK(APP_NAME),
         "lifecycle": HostLifecycle(APP_NAME),
+        "aws_profiles": AwsProfilesSDK(APP_NAME),
+        "artifact_library": ArtifactLibrarySDK(APP_NAME),
     }
     values.update(overrides)
     return FakeCtx(**values)
+
+
+def _library_record(artifact: Any) -> dict[str, Any]:
+    """*artifact* (a mapping or an object with the store's attribute names) as the
+    gateway's ``ctx.artifact_library.read`` spells a record."""
+    if isinstance(artifact, dict):
+        return dict(artifact)
+    return {
+        "slug": artifact.slug,
+        "name": artifact.name,
+        "kind": artifact.kind,
+        "version": artifact.version,
+        "description": getattr(artifact, "description", ""),
+        "tags": list(getattr(artifact, "tags", None) or []),
+        "createdAt": getattr(artifact, "created_at", ""),
+        "updatedAt": getattr(artifact, "updated_at", ""),
+        "content": getattr(artifact, "content", ""),
+        "sourceMissing": False,
+    }
+
+
+class FakeArtifactLibrary:
+    """``ctx.artifact_library`` over the artifacts a test supplies, in the seam's shape.
+
+    ``list`` answers each record without its ``content``; ``read`` answers the one
+    whose slug it names, content included, or raises the store's own
+    ``ArtifactNotFoundError``; ``is_slug`` is the gateway's own check. ``reads``
+    records every slug read.
+    """
+
+    def __init__(self, *artifacts: Any) -> None:
+        self.records = [_library_record(a) for a in artifacts]
+        self.reads: list[str] = []
+
+    @staticmethod
+    def is_slug(slug: str) -> bool:
+        from kiro_crew.apps.artifact_library_sdk import ArtifactLibrarySDK
+
+        return ArtifactLibrarySDK.is_slug(slug)
+
+    def list(self) -> list[dict[str, Any]]:
+        unlisted = ("content", "sourceMissing")
+        return [{k: v for k, v in r.items() if k not in unlisted} for r in self.records]
+
+    def read(self, slug: str) -> dict[str, Any]:
+        from kiro_crew.apps.backend_sdk import ArtifactNotFoundError
+
+        self.reads.append(slug)
+        for record in self.records:
+            if record["slug"] == slug:
+                return dict(record)
+        raise ArtifactNotFoundError(f"artifact not found: {slug}")
+
+
+@contextlib.contextmanager
+def library_holding(*artifacts: Any) -> Iterator[FakeArtifactLibrary]:
+    """The bound context's ``ctx.artifact_library`` holds exactly *artifacts*."""
+    from backend import _host
+
+    fake = FakeArtifactLibrary(*artifacts)
+    with mock.patch.object(_host.context(), "artifact_library", fake):
+        yield fake
+
+
+def declared_host_data() -> frozenset[str]:
+    """``app.json`` ``permissions.hostData``: the entries this app declares."""
+    manifest = json.loads(APP_JSON.read_text(encoding="utf-8"))
+    return frozenset(manifest["permissions"]["hostData"])
+
+
+@contextlib.contextmanager
+def host_data_granted(refusal: str = "") -> Iterator[None]:
+    """The owner approved this manifest's ``permissions.hostData`` and the app is on.
+
+    ``ctx.aws_profiles`` and ``ctx.artifact_library`` re-read that grant on every call
+    (``host_data_grants.grant_refusal``); a test home holds no install record, so this
+    answers it as an approved, enabled install would: an entry ``app.json`` declares
+    is admitted and any other is refused as undeclared. *refusal* refuses every entry
+    with that reason instead (an approval withdrawn, the app switched off).
+    """
+    from kiro_crew.apps import host_data_grants
+
+    declared = declared_host_data()
+
+    def _refusal(app_name: str, entry: str) -> str:
+        if refusal:
+            return refusal
+        if app_name != APP_NAME or entry not in declared:
+            return host_data_grants.NOT_DECLARED
+        return ""
+
+    with mock.patch.object(host_data_grants, "grant_refusal", _refusal):
+        yield
 
 
 def routes(ctx: Any = None) -> list[Any]:

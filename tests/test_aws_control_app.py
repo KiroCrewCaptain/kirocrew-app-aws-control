@@ -344,11 +344,13 @@ class TestRouteGates:
         listed.assert_awaited_once_with(refresh=True)
 
     def test_reconnect_plan_404s_for_an_unregistered_profile(self):
+        from kiro_crew.deploy import profiles as deploy_profiles
+
         handlers = _registered()
         with (
             mock.patch.object(routes_mod, "is_app_enabled", return_value=True),
             mock.patch.object(
-                routes_mod.deploy_profiles,
+                deploy_profiles,
                 "load_registry",
                 return_value=_registry([_entry("real")]),
             ),
@@ -366,11 +368,13 @@ class TestRouteGates:
         assert _payload(resp)["code"] == "unknown_profile"
 
     def test_reconnect_plan_returns_classification_for_registered_profile(self):
+        from kiro_crew.deploy import profiles as deploy_profiles
+
         handlers = _registered()
         with (
             mock.patch.object(routes_mod, "is_app_enabled", return_value=True),
             mock.patch.object(
-                routes_mod.deploy_profiles,
+                deploy_profiles,
                 "load_registry",
                 return_value=_registry([_entry("real")]),
             ),
@@ -1594,6 +1598,8 @@ class TestLibraryScan:
     def test_credential_bearing_artifact_is_refused(self, tmp_path, monkeypatch):
         from types import SimpleNamespace as NS
 
+        from harness import library_holding
+
         from backend import library
 
         monkeypatch.setattr(library, "_ledger_path", lambda: tmp_path / "library.json")
@@ -1608,10 +1614,9 @@ class TestLibraryScan:
             content="aws_secret_access_key" + " = " + "AKIA" + "IOSFODNN7EXAMPLEKEYX",
         )
         with (
-            mock.patch.object(library, "get_default_store") as store,
+            library_holding(fake_artifact),
             mock.patch.object(library.storage, "put_file") as put,
         ):
-            store.return_value.get.return_value = fake_artifact
             with pytest.raises(ValueError, match="credential-like"):
                 library.push_artifact("p", "us-west-2", "b", ACCOUNT, "leaky")
         put.assert_not_called()
@@ -1620,6 +1625,8 @@ class TestLibraryScan:
         # Round-9 pin: an LLM-authored artifact carrying a beacon URL is
         # refused at push, before any byte reaches the bucket.
         from types import SimpleNamespace as NS
+
+        from harness import library_holding
 
         from backend import library
 
@@ -1638,10 +1645,9 @@ class TestLibraryScan:
             content=f'<img src="{beacon}">',
         )
         with (
-            mock.patch.object(library, "get_default_store") as store,
+            library_holding(fake_artifact),
             mock.patch.object(library.storage, "put_file") as put,
         ):
-            store.return_value.get.return_value = fake_artifact
             with pytest.raises(ValueError, match="suspicious external endpoint"):
                 library.push_artifact("p", "us-west-2", "b", ACCOUNT, "beacon")
         put.assert_not_called()

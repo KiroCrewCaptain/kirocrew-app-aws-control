@@ -7,9 +7,10 @@ The isolated host (data home, AWS config, git) is the repository's root
   bare name (``from aws_control_backup_helpers import ...``).
 * Every test runs with a context bound the way ``register_routes`` and
   ``on_startup`` bind the gateway's: the host's own audit sink, scrubber and owner
-  gate, a lifecycle that reads the host's install record, and a data directory
-  that follows ``KIROCREW_HOME``. A test that models a gateway without one of them
-  replaces it.
+  gate, a lifecycle that reads the host's install record, a data directory that
+  follows ``KIROCREW_HOME``, and the host's key registry and artifact library
+  seams, with this manifest's ``permissions.hostData`` approved. A test that
+  models a gateway without one of them replaces it.
 * This app's seam providers are registered on the host's registry, as
   ``on_startup`` registers them.
 """
@@ -29,14 +30,15 @@ if str(TESTS) not in sys.path:
 @pytest.fixture(autouse=True)
 def bound_ctx(_isolated_home: Path):
     """The context ``register_routes`` / ``on_startup`` would bind, for every test."""
-    from harness import make_ctx
+    from harness import host_data_granted, make_ctx
 
     from backend import _host
 
     ctx = make_ctx()
     previous = _host.context()
     _host.bind(ctx)
-    yield ctx
+    with host_data_granted():
+        yield ctx
     _host.bind(previous)
 
 

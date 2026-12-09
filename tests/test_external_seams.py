@@ -14,6 +14,9 @@
   nothing on a host that lacks what the app needs.
 * The page's consent card calls Kiro Crew's own ``/api/aws/consent``, declared as an
   exact entry; the app serves no consent route of its own.
+* The key registry and the artifact library are read and edited through
+  ``ctx.aws_profiles`` and ``ctx.artifact_library``, under the manifest's
+  ``permissions.hostData``; a refusal answers with its reason code.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from unittest import mock
 from unittest.mock import AsyncMock
 
 import harness
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
@@ -245,3 +249,50 @@ class TestConsentCard:
         records = routes.register_routes(bound_ctx)
         assert not [r for r in records if "consent" in r.path]
         assert not hasattr(_host, "api_aws_consent_get")
+
+
+class TestHostDataSeams:
+    """The key registry and the artifact library come from the gateway, as declared."""
+
+    def test_the_manifest_declares_what_the_seams_are_called_for(self):
+        assert {"awsProfiles.read", "awsProfiles.edit", "artifacts.read"} <= (
+            harness.declared_host_data()
+        )
+
+    @pytest.mark.parametrize("accessor", ["aws_profiles", "artifact_library"])
+    def test_a_host_without_the_seam_refuses(self, bound_ctx, accessor):
+        _host.bind(harness.make_ctx(**{accessor: None}))
+        try:
+            with pytest.raises(_host.HostUnavailable, match=accessor):
+                getattr(_host, accessor)()
+        finally:
+            _host.bind(bound_ctx)
+
+    def test_every_refusal_the_seams_name_has_its_own_answer(self):
+        from kiro_crew.apps import artifact_library_sdk, aws_profiles_sdk
+
+        named = {
+            aws_profiles_sdk.INVALID_NAMES,
+            aws_profiles_sdk.INVALID_REGION,
+            aws_profiles_sdk.UNKNOWN_PROFILE,
+            aws_profiles_sdk.PROFILES_UNAVAILABLE,
+            aws_profiles_sdk.REGISTRY_UNREADABLE,
+            aws_profiles_sdk.REGISTRY_UNWRITABLE,
+            aws_profiles_sdk.CONSENT_UNWRITABLE,
+            artifact_library_sdk.UNREADABLE,
+        }
+        assert set(routes._REFUSALS) == named
+
+    @pytest.mark.parametrize(
+        "reason", ["not_declared", "not_approved", "not_enabled", "link_refused"]
+    )
+    def test_the_gateway_declining_a_call_is_a_403_with_its_code(self, reason):
+        from kiro_crew.apps.host_data_grants import HostDataRefused
+
+        response = routes._refused_by_gateway(HostDataRefused(reason))
+        assert response is not None
+        assert response.status == 403
+        assert _payload(response)["code"] == reason
+
+    def test_a_local_files_permission_error_is_not_a_gateway_refusal(self):
+        assert routes._refused_by_gateway(PermissionError("x")) is None

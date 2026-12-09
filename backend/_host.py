@@ -24,23 +24,30 @@ the app takes from the gateway comes through this file, in two kinds.
    - ``ctx.aws_cli`` with its ``harden_bucket`` (level 51), as :func:`bucket_hardening`:
      the gateway creates the drive bucket and locks it down itself. Without it the
      drive is created and hardened through the host functions below, as the built-in
-     did.
+     did;
+   - ``ctx.aws_profiles`` (level 39, ``permissions.hostData`` ``awsProfiles.*``), as
+     :func:`aws_profiles`: the key registry, read, added to and removed from by the
+     gateway under the registry's own lock, the AWS CLI's profile names, and the
+     drive-tier IAM policy text;
+   - ``ctx.artifact_library`` (level 39, ``hostData`` ``artifacts.read``), as
+     :func:`artifact_library`: the artifact library, listed and read, never written.
 
 2. **Names read by module** (:data:`HOST_IMPORTS`). The ``kiro_crew.apps.backend_sdk``
    row is the public backend SDK: the error classes the gateway's seams raise
-   (``AWSError``, the artifact library's two, the durable-jobs two), the atomic write,
-   the owner-only ``mkdir``, the lock and link helpers, the sandbox tier, the
-   publish governance answer, the outbound scrub (``scrub_outbound``) and the two
+   (``AWSError``, the artifact library's not-found one, the durable-jobs two), the
+   atomic write, the owner-only ``mkdir``, the lock and link helpers, the sandbox tier,
+   the publish governance answer, the outbound scrub (``scrub_outbound``) and the two
    content checks a Library push must pass. Each is the gateway's own object or a
    call-time delegate to it. Every other row is a host function with no App Kit seam
    yet. The built-in imported them directly, and the app does nothing without them:
    the AWS CLI chokepoint (``deploy.engine``), the paid-service consent gate
-   (``aws_consent``), the profile registry, the security event log's internal-read
-   audit (``hooks``), the snapshot the backup archives, the conversation export's
-   log redaction and the sandbox's mask answers. They are resolved by name from the
-   running gateway, one at a time, each with a stand-in for a gateway that lacks it.
-   **Every stand-in refuses**: a missing function raises :class:`HostUnavailable`, a
-   missing exception type is a subclass of it, a missing module raises on first use.
+   (``aws_consent``), the profile registry's region helpers, the security event log's
+   internal-read audit (``hooks``), the snapshot the backup archives, the conversation
+   export's log redaction and the sandbox's mask answers. They are resolved by name
+   from the running gateway, one at a time, each with a stand-in for a gateway that
+   lacks it. **Every stand-in refuses**: a missing function raises
+   :class:`HostUnavailable`, a missing exception type is a subclass of it, a missing
+   module raises on first use.
    :func:`missing` names what this gateway did not provide; ``register_routes``
    then serves only refusals and ``on_startup`` starts nothing (``ctx.health``
    names the gap). PORTING.md lists each surface with the seam it needs.
@@ -172,6 +179,36 @@ def bucket_hardening() -> Any:
     return ctx.aws_cli if callable(getattr(ctx.aws_cli, "harden_bucket", None)) else None
 
 
+def aws_profiles() -> Any:
+    """``ctx.aws_profiles``: the key registry, through the gateway (App Kit level 39).
+
+    The gateway puts it on the context of an app whose manifest declares
+    ``permissions.hostData`` ``awsProfiles.read`` or ``awsProfiles.edit``, and every call
+    re-reads the owner's approval and enable. A refusal is a ``PermissionError`` whose
+    ``reason`` names it, raised having read or written nothing. Blocking, so a caller on
+    the event loop runs it through ``asyncio.to_thread``. A context without the seam
+    refuses, as a missing host function did.
+    """
+    seam = getattr(_ctx, "aws_profiles", None)
+    if seam is None:
+        raise HostUnavailable("this Kiro Crew does not provide ctx.aws_profiles")
+    return seam
+
+
+def artifact_library() -> Any:
+    """``ctx.artifact_library``: the artifact library, read-only (App Kit level 39).
+
+    On the context of an app that declares ``permissions.hostData`` ``artifacts.read``.
+    It refuses the way :func:`aws_profiles` does, raises the backend SDK's
+    ``ArtifactNotFoundError`` for a slug the library does not hold, and is blocking. A
+    context without the seam refuses.
+    """
+    seam = getattr(_ctx, "artifact_library", None)
+    if seam is None:
+        raise HostUnavailable("this Kiro Crew does not provide ctx.artifact_library")
+    return seam
+
+
 def app_data_dir(name: str = APP_NAME) -> Path:
     """This app's data directory: ``ctx.data_dir``.
 
@@ -248,7 +285,6 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     "kiro_crew.apps.backend_sdk": (
         "AWSError",
         "ArtifactNotFoundError",
-        "ArtifactValidationError",
         "JobError",
         "UnknownJobKind",
         "atomic_write",
@@ -265,11 +301,10 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
     ),
     "kiro_crew.apps.manager": ("app_data_dir",),
     "kiro_crew.apps.seams": (),
-    "kiro_crew.artifacts": ("_validate_slug", "get_default_store"),
     "kiro_crew.config.paths": ("data_home", "kiro_sessions_dir"),
     "kiro_crew.dashboard.body_numbers": ("body_int",),
     "kiro_crew.dashboard.handlers._shared": ("_is_restricted_session",),
-    "kiro_crew.deploy": ("engine", "iam", "profiles"),
+    "kiro_crew.deploy": ("engine", "profiles"),
     "kiro_crew.deploy.engine": ("_checked", "_harden_bucket"),
     "kiro_crew.history": ("SESSIONS_DIR_NAME",),
     "kiro_crew.identity_stores": ("_store_write_time", "state_db_candidates"),
@@ -286,9 +321,7 @@ _RENAMED: dict[tuple[str, str], str] = {
 }
 
 #: Names that are exception types: their stand-in must be catchable.
-_EXCEPTIONS = frozenset(
-    {"AWSError", "JobError", "UnknownJobKind", "ArtifactNotFoundError", "ArtifactValidationError"}
-)
+_EXCEPTIONS = frozenset({"AWSError", "JobError", "UnknownJobKind", "ArtifactNotFoundError"})
 
 #: Names that are modules: their stand-in raises on the first attribute read.
 _MODULES = frozenset(
@@ -300,7 +333,6 @@ _MODULES = frozenset(
         "snapshot",
         "snapshot_redact",
         "engine",
-        "iam",
         "profiles",
     }
 )
