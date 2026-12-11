@@ -237,13 +237,15 @@ def _walk_by_name(monkeypatch):
     from kiro_crew import pinned_fs
     from kiro_crew.apps import host_exports_sdk
 
-    def by_name(tar, root, arc_prefix, counts):
+    def by_name(tar, root, prefix, counts, *, chat: bool = False, attachments: bool = False):
+        # The test this stands in for plants no pictures folder, so *chat* and
+        # *attachments* change nothing the real walk would archive here.
         if not root.is_dir():
             return
         for entry in sorted(root.rglob("*")):
             if entry.is_file():
                 rel = entry.relative_to(root).as_posix()
-                tar.add(str(entry), arcname=f"{arc_prefix}/{rel}")
+                tar.add(str(entry), arcname=f"{prefix}/{rel}")
                 counts.files += 1
 
     monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: True)

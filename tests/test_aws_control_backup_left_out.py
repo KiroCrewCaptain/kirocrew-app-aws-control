@@ -37,7 +37,9 @@ def _a_walk_on_every_platform(monkeypatch):
     from kiro_crew import pinned_fs
     from kiro_crew.apps import host_exports_sdk
 
-    def by_name(tar, root, prefix, counts):
+    def by_name(tar, root, prefix, counts, *, chat: bool = False, attachments: bool = False):
+        # No test this stand-in runs for plants a pictures folder, so *chat* and
+        # *attachments* change nothing the real walk would archive here.
         if not root.is_dir():
             return
         for entry in sorted(root.rglob("*")):

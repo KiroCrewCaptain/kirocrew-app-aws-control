@@ -160,8 +160,10 @@ class HostExports:
     def snapshot(self) -> dict[str, Any]:
         return self._sdk().snapshot()
 
-    def sessions(self, *, cli: bool = False, conversations: bool = False) -> dict[str, Any]:
-        return self._sdk().sessions(cli=cli, conversations=conversations)
+    def sessions(
+        self, *, cli: bool = False, conversations: bool = False, attachments: bool = False
+    ) -> dict[str, Any]:
+        return self._sdk().sessions(cli=cli, conversations=conversations, attachments=attachments)
 
 
 @contextlib.contextmanager
