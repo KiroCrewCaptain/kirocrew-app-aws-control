@@ -52,12 +52,13 @@ the app takes from the gateway comes through this file, from two public surfaces
 2. **The backend SDK**, ``kiro_crew.apps.backend_sdk`` (:data:`SDK`), the one host
    module this file names, read by name (:data:`HOST_IMPORTS`): the error classes the
    gateway's seams raise (``AWSError``, the artifact library's not-found one, the
-   durable-jobs two), the atomic write, the lock and link helpers, the no-reparse
-   open and the ownership check the staged archive is pinned with, the publish
-   governance answer, the outbound scrub (``scrub_outbound``) and the two content
-   checks a Library push must pass. Each is the gateway's own object or a call-time
-   delegate to it. A name is resolved from the running gateway when it is read, with
-   a stand-in for a gateway that lacks it. **Every stand-in refuses**: a missing
+   durable-jobs two), the atomic write, the app's own bounded pool the backup state
+   writes run on (``blocking_pool``, level 68, ``backend/state_pool.py``), the lock
+   and link helpers, the no-reparse open and the ownership check the staged archive
+   is pinned with, the publish governance answer, the outbound scrub
+   (``scrub_outbound``) and the two content checks a Library push must pass. Each is
+   the gateway's own object or a call-time delegate to it. A name is resolved from
+   the running gateway when it is read, with a stand-in for a gateway that lacks it. **Every stand-in refuses**: a missing
    function raises :class:`HostUnavailable`, and a missing exception type is a
    subclass of it. :func:`missing` names what this gateway did not provide;
    ``register_routes`` then serves only refusals and ``on_startup`` starts nothing
@@ -93,12 +94,13 @@ from .aws_values import PAID_SERVICES
 #: Must equal ``app.json`` ``name``.
 APP_NAME = "aws-control"
 
-#: The App Kit seam level this app is written against. Its newest seam is ``ctx.seams``
-#: (level 66), where the account policy is registered; below it are the backend SDK's
-#: error classes the AWS CLI and host-data seams raise (level 61),
+#: The App Kit seam level this app is written against. Its newest seam is the backend
+#: SDK's ``blocking_pool`` (level 68), the app's own pool for the backup state writes;
+#: below it are ``ctx.seams`` (66), where the account policy is registered, the
+#: backend SDK's error classes the AWS CLI and host-data seams raise (61),
 #: ``ctx.aws_cli.harden_bucket`` (51), ``ctx.host_exports`` (41),
 #: ``ctx.is_restricted_session`` (22) and ``ctx.lifecycle`` (2).
-REQUIRED_SDK_LEVEL = 66
+REQUIRED_SDK_LEVEL = 68
 
 logger = logging.getLogger(f"kirocrew.app.{APP_NAME}")
 
@@ -613,6 +615,7 @@ HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "JobError",
         "UnknownJobKind",
         "atomic_write",
+        "blocking_pool",
         "contains_credential_finding",
         "contains_exfiltration_url",
         "file_lock",

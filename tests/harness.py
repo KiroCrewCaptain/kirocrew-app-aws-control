@@ -72,7 +72,7 @@ class FakeCtx:
 
     name: str = APP_NAME
     #: ``backend._host.REQUIRED_SDK_LEVEL``, the level the app needs (``test_external_seams``).
-    sdk_level: int = 66
+    sdk_level: int = 68
     scrub: Any = None
     audit: Any = None
     job: Any = None
