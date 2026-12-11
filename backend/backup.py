@@ -16,6 +16,9 @@ Two backup kinds, one push path:
   ``backup/sessions/<install>/<stamp>.tar.gz``. The gateway builds it, redacting
   every file and every conversation cell, and writes it into this app's ``exports``
   folder (``ctx.host_exports.sessions``); the app never reads a session file itself.
+  The pictures shared in a chat go with it as they are, once the owner approves
+  ``export.sessions.attachments`` for this app, and are left out and counted until
+  then.
   Whole-set, not per-session:
   the "both halves move together" invariant is honoured by construction, and a
   run whose trees have not moved since the archive already in the drive uploads
@@ -110,7 +113,12 @@ from typing import Any
 
 from . import accounts as accounts_mod
 from . import storage
-from .backup_parts.archive_inputs import _gateway_export, _sessions_carried, _take_export
+from .backup_parts.archive_inputs import (
+    _gateway_export,
+    _sessions_carried,
+    _sessions_export,
+    _take_export,
+)
 from .backup_parts.catalog import other_install_ids
 from .backup_parts.fingerprints import _body_fingerprint, _tree_fingerprint
 from .backup_parts.identity import (
@@ -375,8 +383,11 @@ def run_sessions_backup(
     The gateway builds the archive (``ctx.host_exports.sessions``): it walks both
     session trees through held directory descriptors, adds kiro-cli's conversation
     tables table-scoped, redacts every file and every conversation cell, and writes
-    the finished archive into this app's ``exports`` folder. Refuses outright on a
-    platform that cannot pin that walk to descriptors, before anything is asked of the
+    the finished archive into this app's ``exports`` folder. The run asks for the chat
+    pictures too, which the gateway carries as they are only while the owner approves
+    them for this app; while they wait for that approval the run asks once more without
+    them and goes on (``backup_parts.archive_inputs._sessions_export``). Refuses outright
+    on a platform that cannot pin that walk to descriptors, before anything is asked of the
     gateway, which refuses there as well. The session directories are agent-writable
     and this archive is uploaded unattended, so a name-based walk would trade an
     unrecoverable outcome (credentials reached by a junction swapped in after the
@@ -473,7 +484,13 @@ def run_sessions_backup(
         # A run with nothing to archive (no session file in either permitted tree and
         # no conversation member) is refused by the gateway, and reads as "no session
         # files to archive", as it always did.
-        answer = _gateway_export(KIND_SESSIONS, cli=layer_b, conversations=layer_b_conversations)
+        #
+        # The chat pictures are asked for on every run, so an approval the owner gives
+        # on the app's page reaches the next run. While they wait for it, the gateway
+        # refuses the first call and the run asks once more without them: they are then
+        # left out and counted in `left_out`, said in the one warning below, and the run
+        # goes on.
+        answer, pictures_held = _sessions_export(cli=layer_b, conversations=layer_b_conversations)
         archive_fd = _take_export(KIND_SESSIONS, answer, tmp_dir, dir_fd, name)
         try:
             # Counted from the archive, apart, because the RECORD below must describe
@@ -485,20 +502,26 @@ def run_sessions_backup(
             # well: a present-but-empty allowlisted table is carried so a restore sees
             # the real schema, which is a `conversations/` root with zero rows.
             carried = _sessions_carried(answer, archive_fd)
-            # Said on every run that left something out, whether it then uploads or
+            # Said once on every run that left something out, whether it then uploads or
             # finds the trees unchanged, and recorded on both records below: a file the
-            # gateway cannot carry (a chat image is not UTF-8 text) must not leave the
-            # backup with nothing saying so. The count is all the gateway answers, and
-            # all this line carries.
+            # gateway cannot carry (one that is neither text nor an image, or a chat
+            # picture the owner has not approved) must not leave the backup with nothing
+            # saying so. The count is all the gateway answers; the line adds only whether
+            # the chat pictures were held for the owner's approval.
             if carried.left_out:
                 logger.warning(
                     "aws-control: the sessions archive for %s leaves out %d entries the "
                     "gateway could not carry (a link, a hard link, a FIFO, a file over its "
-                    "size limit or not UTF-8 text such as a chat image, a name it would "
-                    "redact, or a folder it could not read); the run record's left_out "
-                    "says how many",
+                    "size limit, a file that is neither text nor an image, a picture of an "
+                    "incognito or temporary chat, a name it would redact, or a folder it "
+                    "could not read)%s; the run record's left_out says how many",
                     account,
                     carried.left_out,
+                    (
+                        "; the chat pictures among them wait for the owner's approval"
+                        if pictures_held
+                        else ""
+                    ),
                 )
             # The descriptor was taken on the archive this run staged and every later
             # step reads it, so the size, the tree digest, the body digest and the
@@ -774,9 +797,10 @@ def run_sessions_backup(
             # forgetting here is a permanent delete.
             #
             # Files the gateway's walk LEFT OUT are deliberately not a third condition.
-            # Some are left out of every run (a chat image is not UTF-8 text), so a
-            # decline on them would stop retention for good. The sweep itself keeps the
-            # newest archive that left nothing out instead, one past the count
+            # Some are left out of every run (a file that is neither text nor an image,
+            # or a chat picture the owner never approves), so a decline on them would
+            # stop retention for good. The sweep itself keeps the newest archive that
+            # left nothing out instead, one past the count
             # (`retention._newest_complete_archive`).
             decline = carried.conversations_skipped
             if not decline and carried.conversation_members == 0:
@@ -1245,6 +1269,7 @@ if _typing.TYPE_CHECKING:
         _COPY_CHUNK,
         _EXPORT_NAME_RE,
         _EXPORTS_DIR,
+        _PICTURES_HELD,
         _REASON_RE,
         _REFUSAL_TEXT,
         _SHA256_RE,
@@ -1253,6 +1278,8 @@ if _typing.TYPE_CHECKING:
         _export_fields,
         _export_name,
         _open_pinned_archive_fd,
+        _refusal_code,
+        _refused,
         _SessionsCarried,
         _sha256_at,
         open_file_no_reparse,

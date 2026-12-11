@@ -73,6 +73,7 @@
       "artifacts.read",
       "export.snapshot",
       "export.sessions",
+      "export.sessions.attachments",
       "export.conversations"
     ]
   },

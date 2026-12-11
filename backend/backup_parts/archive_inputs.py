@@ -1,8 +1,10 @@
 """What both archive builders upload: the gateway's export, held through one descriptor.
 
-:func:`_gateway_export` asks the gateway for its redacted copy (``ctx.host_exports``), and
-:func:`_take_export` stages that copy where the gateway's AWS CLI may read an upload body,
-then proves the staged file holds the bytes the gateway wrote, through the descriptor
+:func:`_gateway_export` asks the gateway for its redacted copy (``ctx.host_exports``),
+:func:`_sessions_export` asks for the sessions copy with the chat pictures, and once
+more without them when the owner has not approved them, and :func:`_take_export`
+stages that copy where the gateway's AWS CLI may read an upload body, then proves the
+staged file holds the bytes the gateway wrote, through the descriptor
 :func:`_open_pinned_archive_fd` opens on it. That descriptor is also the proof the staged
 archive is a singly-named regular file of this process's own. :func:`_sessions_carried`
 reads what the staged sessions archive holds, for its run record.
@@ -22,6 +24,7 @@ from typing import Any, NamedTuple
 
 from . import _FACADE_MODULE
 from .fingerprints import _OffsetReader, _read_at
+from .identity import KIND_SESSIONS
 from .traversal import _O_DIRECTORY, _O_NOFOLLOW
 from .._host import open_file_no_reparse, stat_owned_by_current_user
 
@@ -51,6 +54,16 @@ _REASON_RE = re.compile(r"[a-z_]{1,64}\Z")
 _REFUSAL_TEXT = {"nothing_to_export": "no session files to archive"}
 
 
+#: The refusals of the sessions call made with the chat pictures that mean the pictures'
+#: own entry (``export.sessions.attachments``) does not stand: an update that added it
+#: waits for the owner (``not_approved``), or the manifest in force does not declare it
+#: (``not_declared``). The run then asks once more, changing only ``attachments`` to
+#: false. The gateway's refusal names no entry, so the same two codes for
+#: ``export.sessions`` or ``export.conversations`` are asked once more too, and that
+#: second refusal fails the run as any refusal does.
+_PICTURES_HELD = frozenset({"not_declared", "not_approved"})
+
+
 #: The sessions archive's roots: the gateway's transcripts, kiro-cli's own session files,
 #: and the conversation tables. Only the first is carried without the Layer B permission.
 _CLI_ROOT = "cli"
@@ -78,13 +91,48 @@ def _gateway_export(kind: str, **flags: bool) -> Any:
     try:
         return getattr(seam, kind)(**flags)
     except PermissionError as exc:
-        reason = getattr(exc, "reason", "")
-        code = reason if isinstance(reason, str) and _REASON_RE.match(reason) else "refused"
-        if code in _REFUSAL_TEXT:
-            raise RuntimeError(_REFUSAL_TEXT[code]) from exc
-        raise RuntimeError(
-            f"the gateway refused the {kind} export ({code}), so nothing was sent to AWS"
-        ) from exc
+        raise _refused(kind, exc) from exc
+
+
+def _sessions_export(*, cli: bool, conversations: bool) -> tuple[Any, bool]:
+    """The gateway's sessions export with the chat pictures, and whether they were held.
+
+    Asks with ``attachments=True`` on every run, so the gateway reads the owner's
+    approval of the pictures again each time; nothing here remembers a refusal. A
+    refusal whose code is in :data:`_PICTURES_HELD` is asked once more with
+    ``attachments=False`` and the same *cli* and *conversations*, and that answer comes
+    back with ``True``: the pictures are left out of it and counted in its ``leftOut``.
+    Any other refusal, and a refusal of that second call, fails as :func:`_gateway_export`
+    fails. So a run asks at most twice.
+    """
+    from .._host import host_exports
+
+    seam = host_exports()
+    try:
+        return seam.sessions(cli=cli, conversations=conversations, attachments=True), False
+    except PermissionError as exc:
+        if _refusal_code(exc) not in _PICTURES_HELD:
+            raise _refused(KIND_SESSIONS, exc) from exc
+    try:
+        return seam.sessions(cli=cli, conversations=conversations, attachments=False), True
+    except PermissionError as exc:
+        raise _refused(KIND_SESSIONS, exc) from exc
+
+
+def _refusal_code(exc: PermissionError) -> str:
+    """The gateway's reason code on a refusal, or ``refused`` when it carries none."""
+    reason = getattr(exc, "reason", "")
+    return reason if isinstance(reason, str) and _REASON_RE.match(reason) else "refused"
+
+
+def _refused(kind: str, exc: PermissionError) -> RuntimeError:
+    """The run's error for the gateway refusing the *kind* export: its code, or its words."""
+    code = _refusal_code(exc)
+    if code in _REFUSAL_TEXT:
+        return RuntimeError(_REFUSAL_TEXT[code])
+    return RuntimeError(
+        f"the gateway refused the {kind} export ({code}), so nothing was sent to AWS"
+    )
 
 
 def _export_name(kind: str, answer: Any) -> str:
@@ -280,9 +328,10 @@ class _SessionsCarried(NamedTuple):
     #: Why the gateway carried no conversation tables when they were asked for, or ``""``.
     conversations_skipped: str
     #: Entries the gateway's walk left out of the archive, as it counted them: a link, a
-    #: hard link, a FIFO, a file over its size limit or not UTF-8 text (a chat image
-    #: among them), a name its redactor would change, a folder it could not open or that
-    #: sits too deep.
+    #: hard link, a FIFO, a file over its size limit, a file that is neither text nor an
+    #: image, a chat picture the owner has not approved or one of an incognito or
+    #: temporary chat, a name its redactor would change, a folder it could not open or
+    #: that sits too deep.
     left_out: int
 
 

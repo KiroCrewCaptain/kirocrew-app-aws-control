@@ -28,7 +28,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 from unittest import mock
 
 from aiohttp import web
@@ -561,7 +561,7 @@ def declared_host_data() -> frozenset[str]:
 
 
 @contextlib.contextmanager
-def host_data_granted(refusal: str = "") -> Iterator[None]:
+def host_data_granted(refusal: str = "", held: Iterable[str] = ()) -> Iterator[None]:
     """The owner approved this manifest's ``permissions.hostData`` and the app is on.
 
     ``ctx.aws_profiles``, ``ctx.artifact_library`` and ``ctx.host_exports`` re-read that
@@ -569,17 +569,22 @@ def host_data_granted(refusal: str = "") -> Iterator[None]:
     record, so this
     answers it as an approved, enabled install would: an entry ``app.json`` declares
     is admitted and any other is refused as undeclared. *refusal* refuses every entry
-    with that reason instead (an approval withdrawn, the app switched off).
+    with that reason instead (an approval withdrawn, the app switched off). An entry in
+    *held* is declared but waits for the owner, as an update that added it does: it is
+    refused as not approved.
     """
     from kiro_crew.apps import host_data_grants, host_exports_sdk
 
     declared = declared_host_data()
+    waiting = frozenset(held)
 
     def _refusal(app_name: str, entry: str) -> str:
         if refusal:
             return refusal
         if app_name != APP_NAME or entry not in declared:
             return host_data_grants.NOT_DECLARED
+        if entry in waiting:
+            return host_data_grants.NOT_APPROVED
         return ""
 
     # ``host_exports_sdk`` holds its own binding of the name: the sessions export re-reads

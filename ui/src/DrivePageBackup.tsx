@@ -116,11 +116,11 @@ function nightlySessionsBlockedNextText(code: string): string | null {
 }
 
 /* How many entries the last sessions run left out, or 0 for none to report. The
-   gateway builds that archive and leaves out what it cannot carry, a chat image
-   among them, so a run line alone would let the reader believe every file is in
-   the backup. Only a positive whole number is shown: 0, an absent count (a
-   snapshot run, or one recorded before the gateway built the archive) and a
-   value that is not a count all show nothing. */
+   gateway builds that archive and leaves out what it cannot carry, a chat picture
+   the owner has not approved among them, so a run line alone would let the reader
+   believe every file is in the backup. Only a positive whole number is shown: 0,
+   an absent count (a snapshot run, or one recorded before the gateway built the
+   archive) and a value that is not a count all show nothing. */
 function runLeftOut(kind: BackupKind, run: BackupRun | undefined): number {
   const count = kind === 'sessions' ? run?.left_out : undefined
   return typeof count === 'number' && Number.isInteger(count) && count > 0 ? count : 0

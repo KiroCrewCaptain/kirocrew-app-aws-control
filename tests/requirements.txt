@@ -15,4 +15,4 @@ pytest==9.0.3
 pytest-asyncio==0.21.2
 pytest-timeout==2.2.0
 flake8==7.5.0
-kirocrew @ https://github.com/kirodotdev/KiroCrew/archive/492ecc98c8268160a730850f64ecc8fb5a484555.tar.gz
+kirocrew @ https://github.com/kirodotdev/KiroCrew/archive/9e430668442bf005816a20dcc9a9256afbac6c56.tar.gz

@@ -1,10 +1,12 @@
 """What the gateway's sessions export leaves out is counted, said and recorded.
 
 The gateway's walk leaves out what it cannot carry: a link, a hard link, a FIFO, a
-file over its size limit or not UTF-8 text (a chat image among them), a name its
-redactor would change, a folder it could not read. Its answer counts them
-(``leftOut``), and the run records that count on its run record (``left_out``) and on
-the archive's own entry for the retention sweep, and says it in a warning. An answer
+file over its size limit, a file that is neither text nor an image, the pictures of a
+chat whose header does not let them travel, a name its redactor would change, a folder
+it could not read (what it carries of the chat pictures is pinned in
+``test_aws_control_backup_pictures.py``). Its answer counts them (``leftOut``), and the
+run records that count on its run record (``left_out``) and on the archive's own entry
+for the retention sweep, and says it in a warning. An answer
 whose count is not a non-negative integer, or whose conversation outcome is not one the
 gateway codes, fails the run with nothing sent.
 
@@ -25,7 +27,9 @@ from harness import SESSIONS_DIR_NAME, exports_left
 
 from backend import backup
 
-#: A chat image's first bytes: not UTF-8 text, so the gateway's walk leaves it out.
+#: A chat image's first bytes. The transcript beside it (:func:`_transcript`) has no
+#: header that lets a chat's pictures travel, so the gateway's walk leaves it out even
+#: though the pictures are asked for and approved.
 _IMAGE = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 
 
@@ -104,9 +108,10 @@ class TestTheCountIsRecordedAndSaid:
         reason="the gateway's own walk runs only where it can be pinned to descriptors",
     )
     def test_files_the_gateways_walk_cannot_carry_are_counted(self, tmp_path, monkeypatch, caplog):
-        # The real walk, no answer rewritten: two chat images and a binary file are not
-        # UTF-8 text, so they are left out, and the count the run records is the one the
-        # gateway's walk made.
+        # The real walk, no answer rewritten: the two chat images belong to a transcript
+        # whose first line is no chat header, so they may not travel, and the binary
+        # file is neither text nor an image; all three are left out, and the count the
+        # run records is the one the gateway's walk made.
         crew = _transcript(tmp_path)
         attachments = crew / "t.attachments"
         attachments.mkdir()
