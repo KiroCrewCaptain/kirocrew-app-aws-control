@@ -72,7 +72,7 @@ class FakeCtx:
 
     name: str = APP_NAME
     #: ``backend._host.REQUIRED_SDK_LEVEL``, the level the app needs (``test_external_seams``).
-    sdk_level: int = 66
+    sdk_level: int = 68
     scrub: Any = None
     audit: Any = None
     job: Any = None
@@ -160,8 +160,10 @@ class HostExports:
     def snapshot(self) -> dict[str, Any]:
         return self._sdk().snapshot()
 
-    def sessions(self, *, cli: bool = False, conversations: bool = False) -> dict[str, Any]:
-        return self._sdk().sessions(cli=cli, conversations=conversations)
+    def sessions(
+        self, *, cli: bool = False, conversations: bool = False, attachments: bool = False
+    ) -> dict[str, Any]:
+        return self._sdk().sessions(cli=cli, conversations=conversations, attachments=attachments)
 
 
 @contextlib.contextmanager

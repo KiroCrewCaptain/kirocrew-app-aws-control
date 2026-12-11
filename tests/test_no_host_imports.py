@@ -53,6 +53,7 @@ PINNED_HOST_IMPORTS: dict[str, tuple[str, ...]] = {
         "JobError",
         "UnknownJobKind",
         "atomic_write",
+        "blocking_pool",
         "contains_credential_finding",
         "contains_exfiltration_url",
         "file_lock",

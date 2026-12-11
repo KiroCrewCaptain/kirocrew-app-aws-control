@@ -792,10 +792,10 @@ class TestRound24Hardening:
 
         real_walk = host_exports_sdk._add_tree
 
-        def walk(tar, tree, prefix, counts):
+        def walk(tar, root, prefix, counts, *, chat: bool = False, attachments: bool = False):
             walked.append(prefix)
             with mock.patch.object(os, "open", new=only_pinned_or_root):
-                return real_walk(tar, tree, prefix, counts)
+                return real_walk(tar, root, prefix, counts, chat=chat, attachments=attachments)
 
         monkeypatch.setattr(host_exports_sdk, "_add_tree", walk)
         _, pushed = back_up_sessions_folder(monkeypatch, tmp_path)
