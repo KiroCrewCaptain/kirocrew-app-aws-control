@@ -206,7 +206,7 @@ Files from the drive are never run in Kiro Crew; an HTML file is shown as its
 source. Download it to open it in a browser.
 
 **Every pane shows an error after Kiro Crew went back to an older version.**
-This copy needs Kiro Crew 0.16.0 or later. On a Kiro Crew too old for it to run
+This copy needs Kiro Crew 0.17.0 or later. On a Kiro Crew too old for it to run
 at all, it refuses every request rather than run half-working. Update Kiro Crew.
 
 ## Development

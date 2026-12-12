@@ -47,7 +47,7 @@ HOST_MODULES = {
 }
 
 #: What Kiro Crew 0.15.0 exports from each SDK module (its ``public/vendor/*.mjs``
-#: stubs) that this bundle may name. The host of ``minKiroCrewVersion`` (0.16.0)
+#: stubs) that this bundle may name. The host of ``minKiroCrewVersion`` (0.17.0)
 #: exports every one of them.
 HOST_EXPORTS = {
     "@kirocrew/app-sdk": {
@@ -204,7 +204,7 @@ class TestTheBundle(unittest.TestCase):
 
 class TestTheManifest(unittest.TestCase):
     def test_declares_the_first_kiro_crew_with_the_seams(self) -> None:
-        self.assertEqual(_manifest().get("minKiroCrewVersion"), "0.16.0")
+        self.assertEqual(_manifest().get("minKiroCrewVersion"), "0.17.0")
 
     def test_what_adoption_compares_is_the_builtins(self) -> None:
         """The built-in's, apart from the chat pictures' ``hostData`` entry.
