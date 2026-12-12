@@ -6,9 +6,10 @@ over unchanged:
 
 - the same name, permissions, platform and ``defaultEnabled`` as the built-in
   (``tests/fixtures/builtin-app.json`` is its manifest at the commit this was
-  ported from). A widened grant would be held back or force the app off, and
-  adoption refuses that. The first pinned version is the built-in's; a later one
-  may only be higher;
+  ported from), apart from a ``hostData`` entry Kiro Crew's adoption carries held
+  for the owner (``host_data_grants.OWNER_ONLY_ENTRIES``). Any other widened grant
+  would be held back or force the app off, and adoption refuses that. The first
+  pinned version is the built-in's; a later one may only be higher;
 - hook entries that resolve to callables in this tree;
 - nothing that needs a build at install time, and no symlinks or file names a
   Windows checkout cannot hold;
@@ -206,10 +207,29 @@ class TestTheManifest(unittest.TestCase):
         self.assertEqual(_manifest().get("minKiroCrewVersion"), "0.16.0")
 
     def test_what_adoption_compares_is_the_builtins(self) -> None:
+        """The built-in's, apart from the chat pictures' ``hostData`` entry.
+
+        Kiro Crew's adoption carries that entry held, read from the pinned Kiro Crew's
+        own list, so it stays off until the owner approves it on the app's page; any
+        other entry the built-in does not declare is a widened grant adoption refuses.
+        """
+        from kiro_crew.apps.host_data_grants import (
+            EXPORT_SESSIONS_ATTACHMENTS,
+            GRANT_KEY,
+            OWNER_ONLY_ENTRIES,
+        )
+
         manifest, builtin = _manifest(), _builtin()
-        for key in ("name", "permissions", "defaultEnabled", "platform"):
+        for key in ("name", "defaultEnabled", "platform"):
             with self.subTest(field=key):
                 self.assertEqual(manifest[key], builtin[key])
+        permissions = dict(manifest["permissions"])
+        added = [e for e in permissions[GRANT_KEY] if e not in builtin["permissions"][GRANT_KEY]]
+        with self.subTest(field="permissions"):
+            self.assertEqual(added, [EXPORT_SESSIONS_ATTACHMENTS])
+            self.assertIn(EXPORT_SESSIONS_ATTACHMENTS, OWNER_ONLY_ENTRIES)
+            permissions[GRANT_KEY] = [e for e in permissions[GRANT_KEY] if e not in added]
+            self.assertEqual(permissions, builtin["permissions"])
         for key in ("agents", "skills", "mcpServers"):
             with self.subTest(absent=key):
                 self.assertNotIn(key, builtin)

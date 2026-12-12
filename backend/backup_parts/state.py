@@ -129,8 +129,9 @@ def _set_conversations_retained(entry: dict[str, Any]) -> None:
 #: Per account, how many entries the gateway's walk left out of each sessions archive
 #: this install uploaded: ``{key: count}``. Read by the retention sweep, which keeps the
 #: newest archive that left nothing out while every archive it would otherwise keep left
-#: something out, so the last complete copy of a file the gateway cannot carry (a chat
-#: image is not UTF-8 text) is not retired by a run that left it out.
+#: something out, so the last complete copy of a file the gateway cannot carry (one that
+#: is neither text nor an image, or a chat picture the owner has not approved) is not
+#: retired by a run that left it out.
 #:
 #: A key with no entry reads as COMPLETE, and that is the record's meaning rather than
 #: a default: every sessions archive uploaded before this count existed was built by the

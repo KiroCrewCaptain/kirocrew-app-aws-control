@@ -409,9 +409,10 @@ def _newest_complete_archive(account: str, by_age: list[str], keep: int, newest_
     """The archive a sessions sweep keeps past ``keep``, or ``""`` when it keeps none.
 
     The gateway's walk leaves out what it cannot carry, and some of that is ordinary
-    and permanent: a chat image is not UTF-8 text, so an install that has shown one
-    leaves files out of every run. Declining the whole sweep while anything is left
-    out would therefore stop retention for good and let the drive grow every night.
+    and permanent: a file that is neither text nor an image, or a chat picture the
+    owner has not approved for this app, is left out of every run. Declining the whole
+    sweep while anything is left out would therefore stop retention for good and let
+    the drive grow every night.
     Sweeping as usual would retire the older archive holding the only off-host copy of
     those files. So the count is honoured, and ONE archive more is kept: the newest
     one that left nothing out, when none of the archives the count keeps did. The pile
@@ -891,10 +892,11 @@ def _prune_remote_archives(
     and keeps nothing.
 
     And one archive past the count, for the sessions kind only: when every archive the
-    count keeps left files out (the gateway's walk cannot carry a file that is not UTF-8
-    text, such as a chat image), the newest archive that left nothing out is kept too,
-    so the last complete copy is never retired by a run that is not complete. See
-    :func:`_newest_complete_archive`; the outcome's ``kept`` says when it happened.
+    count keeps left files out (the gateway's walk cannot carry a file that is neither
+    text nor an image, nor a chat picture the owner has not approved), the newest
+    archive that left nothing out is kept too, so the last complete copy is never
+    retired by a run that is not complete. See :func:`_newest_complete_archive`; the
+    outcome's ``kept`` says when it happened.
 
     Returns a record of what it did, for the log line and for tests. Callers
     ignore it: there is no outcome here that should change the run's own result.

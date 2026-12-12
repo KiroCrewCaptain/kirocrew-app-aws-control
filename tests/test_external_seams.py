@@ -404,6 +404,7 @@ class TestHostDataSeams:
             "artifacts.read",
             "export.snapshot",
             "export.sessions",
+            "export.sessions.attachments",
             "export.conversations",
         } <= harness.declared_host_data()
 

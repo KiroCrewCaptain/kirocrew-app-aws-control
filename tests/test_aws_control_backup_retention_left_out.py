@@ -1,9 +1,10 @@
 """Cloud backup retention: the last complete sessions archive is kept past the count.
 
-The gateway's sessions export leaves out what it cannot carry, and a chat image is
-not UTF-8 text, so an install that has shown one leaves files out of every run. The
-sweep keeps its count as usual and ONE archive more: the newest archive that left
-nothing out, when every archive the count keeps left something out. An archive with
+The gateway's sessions export leaves out what it cannot carry, and some of it is left
+out of every run (a file that is neither text nor an image, or a chat picture the owner
+has not approved for this app). The sweep keeps its count as usual and ONE archive
+more: the newest archive that left nothing out, when every archive the count keeps
+left something out. An archive with
 no recorded count was built by the app's own walk, which carried every regular file,
 so it is complete.
 

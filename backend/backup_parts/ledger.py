@@ -331,9 +331,10 @@ def _record_run_locked(
         record["layer_b_scope"] = layer_b_scope
     # How many entries the gateway's walk left out of this archive, 0 included, on every
     # sessions run and on no snapshot run (``None``), so the snapshot's records keep
-    # their shape. Without it a session file the gateway could not carry (a chat image
-    # is not UTF-8 text) would leave the backup with nothing anywhere saying so. An
-    # upload also records it per archive, for the retention sweep (``mutate`` below).
+    # their shape. Without it a session file the gateway could not carry (one that is
+    # neither text nor an image, or a chat picture the owner has not approved) would
+    # leave the backup with nothing anywhere saying so. An upload also records it per
+    # archive, for the retention sweep (``mutate`` below).
     if left_out is not None:
         record["left_out"] = int(left_out)
     if conversations_retained:
