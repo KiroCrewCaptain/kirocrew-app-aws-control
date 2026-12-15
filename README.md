@@ -60,7 +60,8 @@ Something your agent does in AWS stopped working. **Accounts & credentials** sho
 light for every key: green is healthy, grey is not answering. Choose an account to
 see its keys; a key whose sign-in has lapsed shows what AWS said, and **Reconnect**
 shows the command to run in a terminal (for a single sign-on profile,
-`aws sso login --profile <name>`) with a **Copy** button. Run it, then choose
+`aws sso login --profile <name>`; for a profile you signed in with `aws login`,
+`aws login --profile <name>`) with a **Copy** button. Run it, then choose
 **Refresh**.
 
 ![The Accounts pane with the lab-sso profile expanded: its health is unknown because it has no single sign-on session yet, and the Reconnect panel shows the aws sso login command to run](docs/media/use-case-accounts-light.png)
@@ -180,7 +181,8 @@ costs**.
 ## Troubleshooting / FAQ
 
 **A health light is grey and says the token does not exist, or has expired.**
-That profile signs in through your company and the sign-in lapsed. Open the
+That profile signs in through your company, or with `aws login`, and the sign-in
+lapsed. Open the
 account, choose **Reconnect**, run the command it shows in a terminal, then choose
 **Refresh**.
 
