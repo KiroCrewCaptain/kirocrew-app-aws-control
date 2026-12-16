@@ -57,11 +57,20 @@ _PROBE_CONCURRENCY = 4
 _KIND_SSO_SESSION = "sso_session"
 _KIND_SSO_START_URL = "sso_start_url"
 _KIND_CREDENTIAL_PROCESS = "credential_process"
+#: The line ``aws login`` writes into the profile it signs in.
+_KIND_LOGIN_SESSION = "login_session"
 
 #: Profile auth kinds, in the order the UI cares about them.
 KIND_SSO = "sso"
 KIND_CREDENTIAL_PROCESS = "credential-process"
+KIND_LOGIN = "login"
 KIND_OTHER = "other"
+
+#: Whether this gateway refused the ``login_session`` read as an operation it does
+#: not allow, which a Kiro Crew older than the one that reads it does. Every refusal
+#: writes a row in the gateway's security log, so the read is not asked again in
+#: this load, and such a profile stays ``other`` as before.
+_login_read_refused = False
 
 #: LoopBoundLock, not asyncio.Lock: a module-global asyncio primitive binds
 #: to the import-time loop and raises when acquired from another.
@@ -206,19 +215,31 @@ async def classify_profile(name: str) -> str:
     command line is configuration the user wrote, but the portal only needs
     the SHAPE (which Reconnect path applies), so nothing beyond the kind is
     kept or returned.
+
+    ``login_session`` is read last, so a profile that is ``sso`` or
+    ``credential-process`` today keeps that answer whatever else it holds.
     """
+    global _login_read_refused
     if not PROFILE_RE.match(name or ""):
         return KIND_OTHER
     for setting, kind in (
         (_KIND_SSO_SESSION, KIND_SSO),
         (_KIND_SSO_START_URL, KIND_SSO),
         (_KIND_CREDENTIAL_PROCESS, KIND_CREDENTIAL_PROCESS),
+        (_KIND_LOGIN_SESSION, KIND_LOGIN),
     ):
+        if setting == _KIND_LOGIN_SESSION and _login_read_refused:
+            break
         try:
             rc, out, _err = await asyncio.to_thread(
                 _host.aws_cli().run, ["configure", "get", setting], name, 10
             )
-        except Exception:
+        except Exception as exc:
+            if (
+                setting == _KIND_LOGIN_SESSION
+                and getattr(exc, "reason", "") == "operation_not_allowed"
+            ):
+                _login_read_refused = True
             # A broken CLI resolution must degrade ONE profile's badge, not
             # crash the whole listing (the probe already reports health).
             logger.debug("classify_profile failed for %s", name, exc_info=True)
@@ -268,6 +289,8 @@ def reconnect_plan(kind: str, name: str) -> dict[str, Any]:
       phase; until that lands, the honest offer is the exact command.
     * ``credential-process`` — the process is the user's own tooling; only
       terminal guidance applies.
+    * ``login`` — an ``aws login`` profile; the sign-in is the user's own step
+      in a terminal, so the offer is the exact command.
     * ``other`` — static keys or an ambient chain; nothing to re-run, point
       at ``aws configure``.
 
@@ -296,6 +319,12 @@ def reconnect_plan(kind: str, name: str) -> dict[str, Any]:
             "method": "terminal",
             "kind": kind,
             "command": f"aws sts get-caller-identity --profile {name}",
+        }
+    if kind == KIND_LOGIN:
+        return {
+            "method": "terminal",
+            "kind": kind,
+            "command": f"aws login --profile {name}",
         }
     return {
         "method": "terminal",
