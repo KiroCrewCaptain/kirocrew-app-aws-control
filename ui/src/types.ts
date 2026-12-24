@@ -66,7 +66,15 @@ export interface AwsAccountsResponse {
   accounts: AwsAccount[]
   totals: AwsTotals
   generatedAt: string
+  nightlyOff?: NightlyOff | null
 }
+
+/**
+ * Why the switched-on nightly backup cannot run now: a permission of this app waits for
+ * the owner, or the default account has no working key. Also on the body of the accounts
+ * read's 403 while a permission waits, when there is no list to carry it.
+ */
+export type NightlyOff = 'not_approved' | 'no_working_key'
 
 /**
  * One local profile the AWS CLI reports, flagged with whether the portal has
@@ -381,6 +389,8 @@ export interface BackupRun {
   bytes: number
   at: string
   left_out?: number
+  /** Set when the chat pictures were left out because their permission waits. */
+  pictures_held?: boolean
 }
 
 /** The two backup kinds: a workspace/memory snapshot and a sessions archive. */

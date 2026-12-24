@@ -312,7 +312,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
-    from .routes_parts.accounts import _MAX_REGISTERED  # noqa: F401
+    from .routes_parts.accounts import _MAX_REGISTERED, _nightly_off  # noqa: F401
     from .routes_parts.backups import _account_jobs, _job_view, _toggle_nightly  # noqa: F401
     from .routes_parts.common import (  # noqa: F401
         _DOWNLOAD_URL_SECS,
@@ -326,6 +326,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _USAGE_TTL_SECS,
         APP_NAME,
         _account_target,
+        _APPROVAL_WAITS,
         _audit,
         _audit_sync,
         _aws_failed,

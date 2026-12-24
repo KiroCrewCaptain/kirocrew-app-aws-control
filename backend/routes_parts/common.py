@@ -329,10 +329,15 @@ def _unsupported(message: str, code: str) -> web.Response:
 #: A gateway seam's refusal by its reason code: the status and the message it answers
 #: with. The key registry's own rules answer as this app's checks of the same rule do;
 #: a store the gateway could not read or write is a local fault, a 500 as it was before
-#: the gateway held the registry. Any other reason (the ``hostData`` grant is not
-#: declared, approved or enabled, a library entry is a link) is the gateway declining
-#: the call: 403.
+#: the gateway held the registry. A permission that waits for the owner says so. Any
+#: other reason (the app is not enabled, a library entry is a link) is the gateway
+#: declining the call: 403.
+_APPROVAL_WAITS = (
+    "this app's new permissions wait for the owner's approval on the app's page in Kiro Crew"
+)
 _REFUSALS: dict[str, tuple[int, str]] = {
+    "not_approved": (403, _APPROVAL_WAITS),
+    "not_declared": (403, _APPROVAL_WAITS),
     "invalid_names": (400, "a profile name is not in the accepted form"),
     "invalid_region": (400, "a profile's region is not in the accepted form"),
     "unknown_profile": (400, "a name is not a profile on this machine"),
@@ -344,18 +349,18 @@ _REFUSALS: dict[str, tuple[int, str]] = {
 }
 
 
-def _refused_by_gateway(exc: PermissionError) -> web.Response | None:
+def _refused_by_gateway(exc: PermissionError, **fields: Any) -> web.Response | None:
     """The answer to a gateway seam's refusal, or ``None`` for any other ``PermissionError``.
 
     ``ctx.aws_profiles`` and ``ctx.artifact_library`` refuse with a ``PermissionError``
     carrying its ``reason``, having read or written nothing. A ``PermissionError``
-    without one is a local file's, and is not answered here.
+    without one is a local file's, and is not answered here. *fields* join the body.
     """
     reason = getattr(exc, "reason", None)
     if not isinstance(reason, str) or not reason:
         return None
     status, message = _REFUSALS.get(reason, (403, "Kiro Crew refused this request"))
-    return web.json_response({"error": message, "code": reason}, status=status)
+    return web.json_response({"error": message, "code": reason, **fields}, status=status)
 
 
 def _ledger_corrupt(code: str) -> web.Response:
@@ -618,6 +623,8 @@ async def _resolve_target(account: str) -> tuple[str, str, str] | web.Response:
         return _bad_request("account must be a 12-digit id", "invalid_account")
     resolved = await accounts_mod.resolve_account_profile(account)
     if resolved is None:
+        if accounts_mod.identity_check_waits():
+            return _forbidden(_APPROVAL_WAITS, "not_approved")
         return _conflict(
             "no working connection for this account — reconnect first",
             "account_unavailable",

@@ -14,6 +14,7 @@ import ErrorNotice from './host/ErrorNotice'
 import Clickable from './host/Clickable'
 import { i18nT } from './host/i18n'
 import { fmtBytes } from './host/format'
+import { Link } from './host/router'
 import { copyToClipboard } from './host/clipboard'
 import { errorReportOf } from './api'
 import type { DriveSection, DriveUsage } from './types'
@@ -105,6 +106,20 @@ export function AwsErrorNotice({ error, message, title, variant = 'block', class
         {i18nT('apps.awsControl.console.retry')}
       </Btn>
     </div>
+  )
+}
+
+/** The codes the backend answers while a permission of this app waits for the owner. */
+export function waitsForApproval(code: string): boolean {
+  return code === 'not_approved' || code === 'not_declared'
+}
+
+/** The way to approve: this app's page in the dashboard, where each permission is listed. */
+export function ReviewPermissionsLink() {
+  return (
+    <Link to="/apps/detail/aws-control" className="text-accent hover:underline" data-testid="review-permissions">
+      {i18nT('apps.awsControl.page.review_permissions')}
+    </Link>
   )
 }
 

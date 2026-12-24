@@ -208,6 +208,7 @@ class TestApprovedPicturesTravel:
 
         assert set(_pictures(pushed[0].members)) == {"kept.png"}
         assert record["left_out"] == 4
+        assert "pictures_held" not in record, "approved, so the approval is not why"
 
     def test_an_incognito_or_temporary_chat_keeps_its_pictures(self, tmp_path, monkeypatch):
         (_chat(tmp_path) / "mine.png").write_bytes(_RASTERS["one.png"])
@@ -271,6 +272,7 @@ class TestHeldPicturesWaitForTheOwner:
         for record, run in zip((first, second), pushed):
             assert record["uploaded"] is True
             assert record["left_out"] == 1
+            assert record["pictures_held"] is True, "the page says why they are missing"
             assert not [name for name in run.members if ".attachments/" in name]
         warned = _warnings(caplog)
         assert len(warned) == 2, "one warning per run"
@@ -297,6 +299,7 @@ class TestHeldPicturesWaitForTheOwner:
         assert approved["tree"] != held["tree"]
         assert _pictures(pushed[1].members) == {"one.png": _RASTERS["one.png"]}
         assert approved["left_out"] == 0
+        assert "pictures_held" not in approved
         assert _warnings(caplog) == []
 
     def test_a_held_entry_with_no_picture_says_nothing(
@@ -316,15 +319,15 @@ class TestHeldPicturesWaitForTheOwner:
 
 class TestOtherRefusalsKeepTheirMeaning:
     @pytest.mark.parametrize(
-        ("code", "asked"),
+        ("code", "asked", "said"),
         [
-            (host_data_grants.NOT_APPROVED, 2),
-            (host_data_grants.NOT_DECLARED, 2),
-            (host_data_grants.NOT_ENABLED, 1),
+            (host_data_grants.NOT_APPROVED, 2, "wait for your approval on the app's page"),
+            (host_data_grants.NOT_DECLARED, 2, "wait for your approval on the app's page"),
+            (host_data_grants.NOT_ENABLED, 1, r"refused the sessions export \(not_enabled\)"),
         ],
     )
     def test_a_refused_sessions_entry_fails_the_run_with_nothing_sent(
-        self, tmp_path, monkeypatch, bound_ctx, code, asked
+        self, tmp_path, monkeypatch, bound_ctx, code, asked, said
     ):
         # The gateway's refusal names no entry, so a code that could be the pictures'
         # is asked once more; that second refusal fails the run as any refusal does.
@@ -335,7 +338,7 @@ class TestOtherRefusalsKeepTheirMeaning:
 
         with (
             host_data_granted(refusal=code),
-            pytest.raises(RuntimeError, match=rf"refused the sessions export \({code}\)"),
+            pytest.raises(RuntimeError, match=said),
         ):
             _back_up(monkeypatch, tmp_path, pushed)
 

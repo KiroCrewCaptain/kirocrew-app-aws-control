@@ -115,6 +115,9 @@ class ProfileView:
     arn: str = ""
     detail: str = ""
     is_default: bool = False
+    #: The gateway refused the identity check because its permission waits for the owner,
+    #: so ``identity_ok`` says nothing about the key itself.
+    approval_waiting: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         # EVERY string field here is externally authored: `name`/`region` come
@@ -132,6 +135,7 @@ class ProfileView:
             "arn": _safe_field(self.arn),
             "detail": _safe_field(self.detail),
             "default": self.is_default,
+            **({"approvalWaiting": True} if self.approval_waiting else {}),
         }
 
 
@@ -346,12 +350,14 @@ async def _fold_profile(
     """Probe + classify one registry entry into its view."""
     name = entry["name"]
     region = entry.get("region") or DEFAULT_REGION
+    approval_waiting = False
     try:
         identity = await _host.probe_identity(name, region, refresh=refresh)
     except PermissionError as exc:
         # The gateway declined to run the probe (the operation not approved, the
         # app switched off): one row reads unverified rather than the listing failing.
         identity = _host.UnverifiedIdentity(detail=_probe_refused_detail(exc))
+        approval_waiting = _host.waits_for_approval(exc)
     kind = await classify_profile(name)
     return ProfileView(
         name=name,
@@ -365,6 +371,7 @@ async def _fold_profile(
         arn=identity.arn,
         detail=identity.detail,
         is_default=(name == default_name),
+        approval_waiting=approval_waiting,
     )
 
 
@@ -444,7 +451,10 @@ async def list_accounts(*, refresh: bool = False) -> dict[str, Any]:
             return cached
         snapshot = await _build_snapshot(refresh=refresh)
         _snapshot = snapshot
-        _snapshot_at = time.monotonic()
+        # One whose identity checks wait for the owner is kept but never served again, so
+        # an approval reaches the next read.
+        waits = identity_check_waits(snapshot)
+        _snapshot_at = -_PROBE_TTL_SECS if waits else time.monotonic()
         return snapshot
 
 
@@ -537,9 +547,27 @@ async def resolve_default_account_profile() -> tuple[str, str] | None:
     picks the account. Only WHICH of that account's keys is chosen is decided
     here.
     """
-    snapshot = await list_accounts()
+    return _default_profile(await list_accounts())
+
+
+def _default_profile(snapshot: dict[str, Any]) -> tuple[str, str] | None:
     account = _default_account(snapshot)
     return _pick_profile(snapshot, account) if account else None
+
+
+def default_account_works(snapshot: dict[str, Any]) -> bool:
+    """Whether *snapshot* holds a working key for the account the nightly runs for."""
+    return _default_profile(snapshot) is not None
+
+
+def identity_check_waits(snapshot: dict[str, Any] | None = None) -> bool:
+    """Whether no key reads as working because the identity check waits for the owner.
+
+    Asked after a resolution found no working key, to tell a permission that waits from
+    keys that fail. Reads *snapshot*, or the one that resolution was made from.
+    """
+    rows = ((_snapshot if snapshot is None else snapshot) or {}).get("accounts", [])
+    return any(p.get("approvalWaiting") for row in rows for p in row.get("profiles", []))
 
 
 async def resolve_consent_target() -> tuple[str, str] | None:

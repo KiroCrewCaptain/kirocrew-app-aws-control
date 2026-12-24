@@ -861,8 +861,8 @@ class TestNightlyNoWorkingKeySkip:
 
     def test_warns_once_per_streak_and_carries_since(self):
         # First wake of the streak: the caller is told to warn, and a record lands.
-        assert backup.record_nightly_no_key_skip() is True
-        first = backup.nightly_no_key_skip()
+        assert backup.record_nightly_skip("no_working_key") is True
+        first = backup.nightly_skip()
         assert first is not None
         assert first["consecutive"] == 1
         assert first["reason"] == "no_working_key"
@@ -870,40 +870,40 @@ class TestNightlyNoWorkingKeySkip:
 
         # Every later wake of the SAME streak: no warning, streak grows, `since`
         # stays the day the streak began while `at` advances.
-        assert backup.record_nightly_no_key_skip() is False
-        second = backup.nightly_no_key_skip()
+        assert backup.record_nightly_skip("no_working_key") is False
+        second = backup.nightly_skip()
         assert second["consecutive"] == 2
         assert second["since"] == first["since"]  # carried, not re-stamped
         assert second["at"] >= first["at"]
 
-        assert backup.record_nightly_no_key_skip() is False
-        assert backup.nightly_no_key_skip()["consecutive"] == 3
+        assert backup.record_nightly_skip("no_working_key") is False
+        assert backup.nightly_skip()["consecutive"] == 3
 
     def test_a_resolved_key_clears_the_record(self):
-        backup.record_nightly_no_key_skip()
-        assert backup.nightly_no_key_skip() is not None
-        backup.clear_nightly_no_key_skip()
-        assert backup.nightly_no_key_skip() is None
+        backup.record_nightly_skip("no_working_key")
+        assert backup.nightly_skip() is not None
+        backup.clear_nightly_skip()
+        assert backup.nightly_skip() is None
         # And the next skip starts a fresh streak (warns again, consecutive back to 1).
-        assert backup.record_nightly_no_key_skip() is True
-        assert backup.nightly_no_key_skip()["consecutive"] == 1
+        assert backup.record_nightly_skip("no_working_key") is True
+        assert backup.nightly_skip()["consecutive"] == 1
 
     def test_clear_is_a_no_op_when_there_is_no_record(self):
         # Never raises, and leaves the reader answering None.
-        backup.clear_nightly_no_key_skip()
-        assert backup.nightly_no_key_skip() is None
+        backup.clear_nightly_skip()
+        assert backup.nightly_skip() is None
 
     def test_clear_with_no_record_leaves_the_state_file_alone(self, tmp_path):
         # The healthy path clears on every wake, so the no-record case must not
         # write: no file appears, and an existing one keeps its inode and mtime
         # (the state writer replaces the file atomically, which changes both).
         state_file = tmp_path / "backup.json"
-        backup.clear_nightly_no_key_skip()
+        backup.clear_nightly_skip()
         assert not state_file.exists()
 
         backup.set_nightly(ACCOUNT, True)
         before = state_file.stat()
-        backup.clear_nightly_no_key_skip()
+        backup.clear_nightly_skip()
         after = state_file.stat()
         assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
@@ -911,7 +911,7 @@ class TestNightlyNoWorkingKeySkip:
         # A corrupted document carrying a bool/str must not read as a previous wake;
         # the streak restarts at 1 so corruption can only UNDER-report the skip.
         def mutate(state):
-            state[backup.NIGHTLY_NO_KEY_STATE_KEY] = {
+            state[backup.NIGHTLY_SKIP_STATE_KEY] = {
                 "consecutive": True,  # bool is an int subclass; must be rejected
                 "since": "not-a-timestamp",
                 "at": "also-bad",
@@ -920,15 +920,15 @@ class TestNightlyNoWorkingKeySkip:
 
         backup._locked_state_update(mutate)
         # Warns (streak treated as new) and rewrites a clean record.
-        assert backup.record_nightly_no_key_skip() is True
-        row = backup.nightly_no_key_skip()
+        assert backup.record_nightly_skip("no_working_key") is True
+        row = backup.nightly_skip()
         assert row["consecutive"] == 1
         assert row["since"] == row["at"]  # the bad `since` was not carried
 
     def test_an_unusable_since_restamps_without_resetting_a_valid_count(self):
         # The count identifies the standing streak independently of its timestamp.
         def mutate(state):
-            state[backup.NIGHTLY_NO_KEY_STATE_KEY] = {
+            state[backup.NIGHTLY_SKIP_STATE_KEY] = {
                 "consecutive": 7,
                 "since": "not-a-timestamp",
                 "at": "also-bad",
@@ -937,17 +937,17 @@ class TestNightlyNoWorkingKeySkip:
 
         backup._locked_state_update(mutate)
         before = dt.datetime.now(dt.timezone.utc)
-        assert backup.record_nightly_no_key_skip() is False
+        assert backup.record_nightly_skip("no_working_key") is False
         after = dt.datetime.now(dt.timezone.utc)
 
-        row = backup.nightly_no_key_skip()
+        row = backup.nightly_skip()
         assert row["consecutive"] == 8
         assert row["since"] == row["at"]
         assert before <= dt.datetime.fromisoformat(row["since"]) <= after
 
     def test_reader_treats_a_non_dict_record_as_absent(self):
         def mutate(state):
-            state[backup.NIGHTLY_NO_KEY_STATE_KEY] = "corrupt"
+            state[backup.NIGHTLY_SKIP_STATE_KEY] = "corrupt"
 
         backup._locked_state_update(mutate)
-        assert backup.nightly_no_key_skip() is None
+        assert backup.nightly_skip() is None

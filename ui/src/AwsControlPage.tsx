@@ -49,7 +49,9 @@ import { fmtBytes, fmtNumber, fmtCurrency } from './host/format'
 import { awsControlApi, AwsControlError } from './api'
 import UsagePane, { ConnectionsSection, ReconnectAction, SetupCard } from './ConsoleView'
 import { DriveSectionView, LibrarySection, BackupSection, AccessSection, TileConfirm, SECTION_TILES } from './DrivePage'
-import { PaneHeader, AwsErrorNotice, MetricCard, StorageBar, QuickTile } from './shared'
+import {
+  PaneHeader, AwsErrorNotice, MetricCard, StorageBar, QuickTile, ReviewPermissionsLink, waitsForApproval,
+} from './shared'
 import type { AwsAccount, AccountHealth, DriveStatus, DriveSection } from './types'
 
 /** Tailwind token for each health light, keyed as an `as const` map (literal-safe). */
@@ -1556,7 +1558,43 @@ function RootListRow({ pane, count, onOpen }: {
   )
 }
 
+/**
+ * What waits for the reader, above every pane: why the nightly backup is off, and the
+ * way to approve a permission that waits.
+ *
+ * Read from the accounts query, which every state of the page has: the list carries
+ * `nightlyOff`, and so does the 403 that replaces the list while a permission waits.
+ */
+function AttentionNotice() {
+  const { isError, error, data } = useAccountsQuery()
+  const refusal = isError && error instanceof AwsControlError ? error : null
+  const off = isError ? refusal?.body.nightlyOff : data?.nightlyOff
+  const approval = off === 'not_approved' || (refusal !== null && waitsForApproval(refusal.message))
+  if (!approval && off !== 'no_working_key') return null
+  return (
+    <p role="status" className="shrink-0 border-b border-border px-4 py-2 text-[13px] text-warn md:px-6" data-testid="attention-notice">
+      {off === 'not_approved'
+        ? i18nT('apps.awsControl.page.nightly_off_approval')
+        : approval
+          ? i18nT('apps.awsControl.page.approval_needed')
+          : i18nT('apps.awsControl.page.nightly_off_no_key')}
+      {approval && <>{' '}<ReviewPermissionsLink /></>}
+    </p>
+  )
+}
+
 export default function AwsControlPage() {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <AttentionNotice />
+      <div className="min-h-0 flex-1">
+        <AwsControlShell />
+      </div>
+    </div>
+  )
+}
+
+function AwsControlShell() {
   const navigate = useNavigate()
   const location = useLocation()
   const paneFromPath = usePaneFromPath()
@@ -1656,7 +1694,9 @@ export default function AwsControlPage() {
     // transient read, so it gets copy that names the fix instead of the generic
     // "try again in a moment" — Retry only succeeds once the session is the
     // owner's, and the sentence must not promise otherwise.
+    // A permission that waits for the owner is a 403 too, and signing in changes nothing.
     const forbidden = accountsQ.error instanceof AwsControlError && accountsQ.error.status === 403
+    const waits = accountsQ.error instanceof AwsControlError && waitsForApproval(accountsQ.error.message)
     return (
       <div className="flex h-full flex-col">
         <div className="flex-1 overflow-y-auto px-4 py-6 md:px-6" data-testid="accounts-error">
@@ -1669,9 +1709,11 @@ export default function AwsControlPage() {
               askAgent
               error={accountsQ.error}
               title={i18nT('apps.awsControl.page.error_title')}
-              message={i18nT(forbidden
-                ? 'apps.awsControl.page.error_forbidden_body'
-                : 'apps.awsControl.page.error_body')}
+              message={i18nT(waits
+                ? 'apps.awsControl.page.approval_needed'
+                : forbidden
+                  ? 'apps.awsControl.page.error_forbidden_body'
+                  : 'apps.awsControl.page.error_body')}
               className="w-full"
               testId="aws-control-error"
             />

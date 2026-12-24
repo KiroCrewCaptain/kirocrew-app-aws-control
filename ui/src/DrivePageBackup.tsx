@@ -21,7 +21,7 @@ import { i18nT } from './host/i18n'
 import { fmtBytes, fmtNumber, fmtRelative } from './host/format'
 import { awsControlApi } from './api'
 import type { BackupKind, BackupRun, BackupJobState, BackupArchive, RemoteBackup } from './types'
-import { CopyBtn, PaneHeader, AwsErrorNotice } from './shared'
+import { CopyBtn, PaneHeader, AwsErrorNotice, ReviewPermissionsLink, waitsForApproval } from './shared'
 
 /* Literal-key maps from enum → full catalog key, so no i18nT() call assembles a
  * key by interpolation (dynamicKeys gate): extractors and unused-key tooling
@@ -43,6 +43,8 @@ const START_ERROR_KEYS: Record<string, string> = {
   aws_consent_required: 'apps.awsControl.console.backup_start_consent',
   drive_missing: 'apps.awsControl.console.backup_start_no_drive',
   jobs_unavailable: 'apps.awsControl.console.backup_start_unavailable',
+  not_approved: 'apps.awsControl.console.backup_start_approval',
+  not_declared: 'apps.awsControl.console.backup_start_approval',
 }
 
 /**
@@ -250,6 +252,12 @@ function BackupRow({
             {i18nT('apps.awsControl.console.backup_left_out', { count: leftOut, items: fmtNumber(leftOut) })}
           </div>
         )}
+        {leftOut > 0 && run?.pictures_held === true && (
+          <div className="text-[12px] text-warn" data-testid={`backup-pictures-held-${kind}`}>
+            {i18nT('apps.awsControl.console.backup_pictures_held')}{' '}
+            <ReviewPermissionsLink />
+          </div>
+        )}
         {/* The run line above reports ONE run, because the ledger keeps one record
             per kind: a second nightly overwrites the first while both archives stay in
             the drive. Alone it therefore reads as a drive holding one archive. This
@@ -282,6 +290,9 @@ function BackupRow({
             variant="inline"
             testId={`backup-error-${kind}`}
           />
+        )}
+        {startError && waitsForApproval(code) && (
+          <div className="text-[12px]"><ReviewPermissionsLink /></div>
         )}
         {kind === 'sessions' && (
           // The archive takes BOTH halves of a session, and the CLI

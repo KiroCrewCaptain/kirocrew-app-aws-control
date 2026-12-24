@@ -546,6 +546,7 @@ def run_sessions_backup(
                     conversations_skipped=carried.conversations_skipped,
                     layer_b_scope=layer_b_scope,
                     left_out=carried.left_out,
+                    pictures_held=pictures_held,
                 )
                 if record is not None:
                     logger.info(
@@ -720,6 +721,7 @@ def run_sessions_backup(
                 conversations_skipped=carried.conversations_skipped,
                 layer_b_scope=layer_b_scope,
                 left_out=carried.left_out,
+                pictures_held=pictures_held,
                 # Records that THIS archive carries a `conversations/` root, so a later run
                 # that carries none knows an older archive is the only copy. Keyed on
                 # MEMBERS rather than rows, because a present-but-empty allowlisted table is
@@ -969,6 +971,8 @@ def make_job_runner(sdk: Any, kind: str) -> Any:
     if kind not in JOB_KINDS:
         raise ValueError(f"unknown backup job kind: {kind!r}")
 
+    from ._host import waits_for_approval
+
     def _run(handle: Any) -> None:
         from ._host import consent_scope
 
@@ -1126,7 +1130,13 @@ def make_job_runner(sdk: Any, kind: str) -> Any:
                 _nightly_audit("backup_nightly", _nightly_subject(kind), "withheld")
             elif scheduled and not _STOP.is_set():
                 _nightly_audit("backup_nightly", _nightly_subject(kind), "failed", error=str(exc))
-                record_nightly_failure(account, kind, str(exc), run_witness=run_witness)
+                record_nightly_failure(
+                    account,
+                    kind,
+                    str(exc),
+                    run_witness=run_witness,
+                    approval=waits_for_approval(exc),
+                )
             elif scheduled:
                 # Teardown, not a fault: audited as such and NOT recorded, so a clean
                 # shutdown cannot push the next night out.
@@ -1264,6 +1274,7 @@ if _typing.TYPE_CHECKING:
     # shown, so a misspelled or mis-called ``backup.X`` stays a type error. The
     # composition-contract test pins this list equal to ``_EXPORTS``.
     from .backup_parts.archive_inputs import (  # noqa: F401
+        _APPROVAL_TEXT,
         _CLI_ROOT,
         _CONVERSATIONS_ROOT,
         _COPY_CHUNK,
@@ -1367,20 +1378,25 @@ if _typing.TYPE_CHECKING:
         FAILURE_ERROR_MAX_CHARS,
         NIGHTLY_RETRY_BACKOFF_SECS,
         NIGHTLY_WINDOW_SECS,
+        SKIP_NO_KEY,
+        SKIP_NOT_APPROVED,
         Callable,
         _a_day_since_last_run,
         _backoff_withholds,
         _granted,
-        clear_nightly_no_key_skip,
+        clear_nightly_skip,
         due_for_nightly,
         due_for_sessions_nightly,
+        mark_nightly_skip_notified,
         nightly_enabled,
         nightly_enabled_any_account,
         nightly_failures,
-        nightly_no_key_skip,
         nightly_retry_delay_secs,
         nightly_sessions_enabled,
-        record_nightly_no_key_skip,
+        nightly_skip,
+        nightly_skip_to_tell,
+        nightly_waits_for_approval,
+        record_nightly_skip,
         scheduled_sessions_blocked_code,
         scheduled_sessions_blocked_reason,
         scheduled_snapshot_blocked_code,
@@ -1431,7 +1447,7 @@ if _typing.TYPE_CHECKING:
         MAX_RECORDED_VERSIONS,
         MAX_REMEMBERED_UPLOADS,
         NIGHTLY_FAILURE_STATE_KEY,
-        NIGHTLY_NO_KEY_STATE_KEY,
+        NIGHTLY_SKIP_STATE_KEY,
         SESSIONS_CONVERSATIONS_RETAINED_KEY,
         STATE_DIR_LEAF,
         UPLOAD_LEFT_OUT_STATE_KEY,

@@ -210,6 +210,7 @@ def _record_run(
     layer_b_scope: str = "",
     conversations_retained: bool = False,
     left_out: int | None = None,
+    pictures_held: bool = False,
 ) -> dict[str, Any]:
     # No ``_run_lock`` here, deliberately. Wrapping this call in it would hold it
     # while :func:`_state_lock` parks on the sidecar file lock, and
@@ -231,6 +232,7 @@ def _record_run(
         layer_b_scope=layer_b_scope,
         conversations_retained=conversations_retained,
         left_out=left_out,
+        pictures_held=pictures_held,
     )
     assert recorded is not None
     return recorded
@@ -252,6 +254,7 @@ def _record_run_locked(
     layer_b_scope: str = "",
     conversations_retained: bool = False,
     left_out: int | None = None,
+    pictures_held: bool = False,
 ) -> Optional[dict[str, Any]]:
     global _run_sequence
     # Under ``_run_lock``, and under NOTHING else. The callers do not hold it, so this
@@ -337,6 +340,10 @@ def _record_run_locked(
     # archive, for the retention sweep (``mutate`` below).
     if left_out is not None:
         record["left_out"] = int(left_out)
+    # Why, when the run went on without the chat pictures: their permission waits for the
+    # owner, which only the owner can change.
+    if left_out and pictures_held:
+        record["pictures_held"] = True
     if conversations_retained:
         # Set HERE, before `_locked_state_update`, for the same reason `sequence` is
         # assigned out here: the update can abort BEFORE `mutate` ever runs -- the read
@@ -586,6 +593,7 @@ def _record_skip(
     conversations_skipped: str = "",
     layer_b_scope: str = "",
     left_out: int | None = None,
+    pictures_held: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Record a run that sent nothing, carrying the baseline it matched.
 
@@ -596,8 +604,9 @@ def _record_skip(
     a busy loop. Everything else is copied from the matched run so the next comparison
     still has a key it can prove and a version retention can retire.
 
-    ``layer_b``, ``conversations_skipped``, ``layer_b_scope`` and ``left_out`` are passed
-    by the CALLER from what it just measured, not copied from ``baseline``, and that
+    ``layer_b``, ``conversations_skipped``, ``layer_b_scope``, ``left_out`` and
+    ``pictures_held`` are passed by the CALLER from what it just measured, not copied
+    from ``baseline``, and that
     distinction is the point: this function REPLACES the run slot outright, so a field
     it does not forward is erased. Coverage facts are exactly the fields an operator
     reads to decide whether an archive holds their conversations, and a skip that
@@ -630,6 +639,7 @@ def _record_skip(
         conversations_skipped=conversations_skipped,
         layer_b_scope=layer_b_scope,
         left_out=left_out,
+        pictures_held=pictures_held,
     )
 
 
