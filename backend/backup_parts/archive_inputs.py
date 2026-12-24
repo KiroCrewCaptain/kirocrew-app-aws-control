@@ -50,8 +50,17 @@ _REASON_RE = re.compile(r"[a-z_]{1,64}\Z")
 
 #: A refusal the run reports in its own words rather than as the gateway's code: the
 #: sessions export finding nothing to archive is what the run always said when both
-#: session trees and the conversation store gave it nothing.
-_REFUSAL_TEXT = {"nothing_to_export": "no session files to archive"}
+#: session trees and the conversation store gave it nothing, and a permission that waits
+#: for the owner is something they can act on.
+_APPROVAL_TEXT = (
+    "this app's new permissions wait for your approval on the app's page, "
+    "so nothing was sent to AWS"
+)
+_REFUSAL_TEXT = {
+    "nothing_to_export": "no session files to archive",
+    "not_approved": _APPROVAL_TEXT,
+    "not_declared": _APPROVAL_TEXT,
+}
 
 
 #: The refusals of the sessions call made with the chat pictures that mean the pictures'

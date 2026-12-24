@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import os
+from typing import Any
 
 from aiohttp import web
 
 from .._host import aws_profiles
+from .. import _host
 from .. import accounts as accounts_mod
 from .. import backup as backup_mod
 from .. import costs as costs_mod
@@ -19,6 +21,7 @@ from .common import (
     _body,
     _consent,
     _not_found,
+    _refused_by_gateway,
     _safe_error,
     _unavailable,
     _unsupported,
@@ -31,12 +34,42 @@ from ..aws_values import PROFILE_RE, SERVICE_COST_EXPLORER
 # --------------------------------------------------------------------------
 
 
+async def _nightly_off(snapshot: dict[str, Any] | None) -> str | None:
+    """Why the nightly backup cannot run now, or ``None``: ``nightlyOff`` for the page.
+
+    *snapshot* is the accounts read, ``None`` when the gateway refused it over a
+    permission that waits for the owner. ``None`` too when no nightly is switched on.
+    Worked out per read rather than taken from the loop's skip record, which is as old as
+    the latest wake.
+    """
+    if snapshot is None or accounts_mod.identity_check_waits(snapshot):
+        reason = backup_mod.SKIP_NOT_APPROVED
+    elif accounts_mod.default_account_works(snapshot):
+        return None
+    else:
+        reason = backup_mod.SKIP_NO_KEY
+    return reason if await asyncio.to_thread(backup_mod.nightly_enabled_any_account) else None
+
+
 async def _handle_accounts(request: web.Request) -> web.Response:
     refresh = request.rel_url.query.get("refresh") == "1"
-    snapshot = await accounts_mod.list_accounts(refresh=refresh)
+    try:
+        snapshot = await accounts_mod.list_accounts(refresh=refresh)
+    except PermissionError as exc:
+        # The refusal is itself the answer to "why is the nightly off", so it carries it:
+        # the page can say so without any read the held permission guards.
+        refused = (
+            _refused_by_gateway(exc, nightlyOff=await _nightly_off(None))
+            if _host.waits_for_approval(exc)
+            else None
+        )
+        if refused is None:
+            raise
+        return refused
     payload = {
         **snapshot,
-        "nightlyNoKeySkip": await asyncio.to_thread(backup_mod.nightly_no_key_skip),
+        "nightlyOff": await _nightly_off(snapshot),
+        "nightlyNoKeySkip": await asyncio.to_thread(backup_mod.nightly_skip),
     }
     return web.json_response(payload)
 

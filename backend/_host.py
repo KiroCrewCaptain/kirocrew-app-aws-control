@@ -49,6 +49,10 @@ the app takes from the gateway comes through this file, from two public surfaces
      context's own app id and for this load only. :func:`seam_holder` reads which app
      holds a seam from the gateway's refusal.
 
+   - ``ctx.app_token()`` and ``ctx.gateway_origin()`` (level 5), read by
+     ``backend/notify.py`` for the one gateway route this app calls, its own
+     notifications. Without them no note is sent and nothing else changes.
+
 2. **The backend SDK**, ``kiro_crew.apps.backend_sdk`` (:data:`SDK`), the one host
    module this file names, read by name (:data:`HOST_IMPORTS`): the error classes the
    gateway's seams raise (``AWSError``, the artifact library's not-found one, the
@@ -323,6 +327,21 @@ def seam_holder(refusal: BaseException, seam: str) -> str | None:
     if match is None or match["seam"] != seam:
         return None
     return match["app"]
+
+
+#: The refusals of a gateway seam that mean a permission waits for the owner: an update
+#: added it and the owner has not approved it yet (``not_approved``), or the manifest in
+#: force does not declare it (``not_declared``).
+_APPROVAL_REFUSALS = frozenset({"not_approved", "not_declared"})
+
+
+def waits_for_approval(exc: BaseException | None) -> bool:
+    """Whether *exc*, or the refusal it was raised from, is a permission that waits."""
+    while exc is not None:
+        if isinstance(exc, PermissionError):
+            return getattr(exc, "reason", None) in _APPROVAL_REFUSALS
+        exc = exc.__cause__
+    return False
 
 
 def aws_cli() -> Any:

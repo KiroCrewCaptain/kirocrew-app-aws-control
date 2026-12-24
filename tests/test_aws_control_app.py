@@ -282,13 +282,13 @@ class TestRouteGates:
             mock.patch.object(
                 routes_mod.accounts_mod, "list_accounts", AsyncMock(return_value=snapshot)
             ) as listed,
-            mock.patch.object(routes_mod.backup_mod, "nightly_no_key_skip", return_value=None),
+            mock.patch.object(routes_mod.backup_mod, "nightly_skip", return_value=None),
         ):
             resp = asyncio.run(
                 handlers[("GET", "/accounts")](_request("GET", "/accounts"))  # type: ignore[operator]
             )
         assert resp.status == 200
-        assert _payload(resp) == {**snapshot, "nightlyNoKeySkip": None}
+        assert _payload(resp) == {**snapshot, "nightlyOff": None, "nightlyNoKeySkip": None}
         listed.assert_awaited_once_with(refresh=False)
 
     def test_accounts_adds_fresh_no_key_skip_without_mutating_snapshot(self, tmp_path, monkeypatch):
@@ -311,8 +311,8 @@ class TestRouteGates:
                     _request("GET", "/accounts")
                 )
             )
-            assert backup_mod.record_nightly_no_key_skip() is True
-            record = backup_mod.nightly_no_key_skip()
+            assert backup_mod.record_nightly_skip("no_working_key") is True
+            record = backup_mod.nightly_skip()
             second = asyncio.run(
                 handlers[("GET", "/accounts")](  # type: ignore[operator]
                     _request("GET", "/accounts")
@@ -343,7 +343,7 @@ class TestRouteGates:
                 )
             )
         assert resp.status == 200
-        assert _payload(resp) == {"accounts": [], "nightlyNoKeySkip": None}
+        assert _payload(resp) == {"accounts": [], "nightlyOff": None, "nightlyNoKeySkip": None}
         listed.assert_awaited_once_with(refresh=True)
 
     def test_reconnect_plan_404s_for_an_unregistered_profile(self):
@@ -698,7 +698,7 @@ class TestConsentTargetTracksTheOperation:
             asyncio.run(hooks._run_once(sdk))  # second wake, same streak
 
         # The skip is now a record the accounts read serves, not nothing.
-        row = backup_mod.nightly_no_key_skip()
+        row = backup_mod.nightly_skip()
         assert row is not None
         assert row["consecutive"] == 2
         assert row["reason"] == "no_working_key"
@@ -718,7 +718,7 @@ class TestConsentTargetTracksTheOperation:
         )
         with mock.patch.object(accounts_mod, "list_accounts", AsyncMock(return_value=snapshot)):
             asyncio.run(hooks._run_once(mock.Mock(start_async=AsyncMock())))
-        assert backup_mod.nightly_no_key_skip() is None
+        assert backup_mod.nightly_skip() is None
 
     def test_a_no_key_wake_with_nothing_scheduled_clears_a_standing_skip(
         self, tmp_path, monkeypatch
@@ -733,9 +733,9 @@ class TestConsentTargetTracksTheOperation:
 
         monkeypatch.setattr(backup_mod, "_state_path", lambda: tmp_path / "backup.json")
         backup_mod.set_nightly(self.ACCOUNT, True)
-        backup_mod.record_nightly_no_key_skip()  # a streak was standing
+        backup_mod.record_nightly_skip("no_working_key")  # a streak was standing
         backup_mod.set_nightly(self.ACCOUNT, False)  # then the owner turned it off
-        assert backup_mod.nightly_no_key_skip() is not None
+        assert backup_mod.nightly_skip() is not None
 
         snapshot = _snapshot_of(
             _registry([_entry("broken", account=self.ACCOUNT)], default="broken"),
@@ -747,13 +747,13 @@ class TestConsentTargetTracksTheOperation:
             mock.patch.object(hooks.logger, "warning") as warn,
         ):
             asyncio.run(hooks._run_once(sdk))
-            assert backup_mod.nightly_no_key_skip() is None
+            assert backup_mod.nightly_skip() is None
             warn.assert_not_called()
 
             backup_mod.set_nightly(self.ACCOUNT, True)  # turned on again, still no key
             asyncio.run(hooks._run_once(sdk))
 
-        row = backup_mod.nightly_no_key_skip()
+        row = backup_mod.nightly_skip()
         assert row is not None
         assert row["consecutive"] == 1
         assert warn.call_count == 1
@@ -762,16 +762,16 @@ class TestConsentTargetTracksTheOperation:
     def test_a_resolved_key_clears_a_standing_no_key_skip(self, tmp_path, monkeypatch):
         """Once a key resolves again the standing skip record is dropped.
 
-        The clear runs the moment the account resolves, before the consent gate,
-        so even a wake that then stops at consent clears a stale skip.
+        A wake that finds a working key clears a stale skip even when it then stops at
+        the consent gate.
         """
         from backend import hooks
         from backend import backup as backup_mod
 
         monkeypatch.setattr(backup_mod, "_state_path", lambda: tmp_path / "backup.json")
         backup_mod.set_nightly(self.ACCOUNT, True)
-        backup_mod.record_nightly_no_key_skip()  # a streak was standing
-        assert backup_mod.nightly_no_key_skip() is not None
+        backup_mod.record_nightly_skip("no_working_key")  # a streak was standing
+        assert backup_mod.nightly_skip() is not None
 
         snapshot = _snapshot_of(
             _registry([_entry("good", account=self.ACCOUNT)], default="good"),
@@ -779,7 +779,7 @@ class TestConsentTargetTracksTheOperation:
         )
 
         async def refuse_and_log(service, *, profile, region):
-            return False  # stop before any AWS work; the clear already ran
+            return False  # stop before any AWS work
 
         with (
             mock.patch.object(accounts_mod, "list_accounts", AsyncMock(return_value=snapshot)),
@@ -794,7 +794,7 @@ class TestConsentTargetTracksTheOperation:
         ):
             asyncio.run(hooks._run_once(mock.Mock(start_async=AsyncMock())))
 
-        assert backup_mod.nightly_no_key_skip() is None
+        assert backup_mod.nightly_skip() is None
 
     def test_the_voice_services_do_not_touch_the_account_snapshot(self):
         """Polly and Transcribe read their own config; only s3/ce use the registry."""

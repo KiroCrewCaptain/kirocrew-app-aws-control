@@ -628,17 +628,17 @@ MAX_RECORDED_VERSIONS = 5000
 NIGHTLY_FAILURE_STATE_KEY = "nightly_failures"
 
 
-#: The INSTALL-GLOBAL record that the nightly loop skipped every wake because no
-#: registered key resolved to a working account at all. Top-level, NOT under
-#: ``accounts``: the skip is decided in :func:`hooks._run_once` BEFORE any account
-#: is resolved (``resolve_default_account_profile`` returned ``None``), so there is
-#: no account to key it under -- it describes the whole install's credentials, the
-#: way ``install`` does. Distinct from :data:`NIGHTLY_FAILURE_STATE_KEY`, which is a
-#: per-account per-kind record of an attempt that RAN and failed; this is the
-#: record of an attempt that could not even begin. One such record exists at a
-#: time, carrying when the streak began (``since``), its latest wake (``at``) and
-#: its length (``consecutive``), and it is cleared the moment a key resolves again.
-NIGHTLY_NO_KEY_STATE_KEY = "nightly_no_key_skip"
+#: The INSTALL-GLOBAL record that the nightly loop skips every wake for one standing
+#: reason: no registered key works, or a permission of this app waits for the owner.
+#: Top-level, NOT under ``accounts``: both are decided before any account is resolved, so
+#: there is no account to key it under -- it describes the whole install, the way
+#: ``install`` does. Distinct from :data:`NIGHTLY_FAILURE_STATE_KEY`, which is a
+#: per-account per-kind record of an attempt that RAN and failed. One such record exists
+#: at a time, carrying its ``reason``, when the streak began (``since``), its latest wake
+#: (``at``), its length (``consecutive``) and whether the owner was told (``notified``),
+#: and it is cleared on the first wake nothing holds back. The stored name predates the
+#: second reason and stays, so a standing record is still found.
+NIGHTLY_SKIP_STATE_KEY = "nightly_no_key_skip"
 
 
 #: Runs whose archive reached the bucket but whose state write did not land,

@@ -795,6 +795,55 @@ describe('DrivePaneGate', () => {
   })
 })
 
+describe('why the nightly backup is off', () => {
+  const NOTICE = 'attention-notice'
+  const APPROVAL = 'apps.awsControl.page.nightly_off_approval'
+
+  it('says so, with the way to approve, although the accounts read is refused', async () => {
+    vi.mocked(awsControlApi.accounts).mockRejectedValue(
+      new AwsControlError('not_approved', 403, undefined, { nightlyOff: 'not_approved' }),
+    )
+    renderWithProviders(<AwsControlPage />)
+
+    const notice = await screen.findByTestId(NOTICE)
+    expect(notice).toHaveTextContent(i18nT(APPROVAL))
+    expect(within(notice).getByTestId('review-permissions').getAttribute('href')).toBe('/apps/detail/aws-control')
+    // The error under it names the same cause: signing in as the owner changes nothing.
+    const error = screen.getByTestId('aws-control-error')
+    expect(error).toHaveTextContent(i18nT('apps.awsControl.page.approval_needed'))
+    expect(error).not.toHaveTextContent(i18nT('apps.awsControl.page.error_forbidden_body'))
+  })
+
+  it('offers the way to approve without naming a nightly that is not switched on', async () => {
+    vi.mocked(awsControlApi.accounts).mockRejectedValue(
+      new AwsControlError('not_approved', 403, undefined, { nightlyOff: null }),
+    )
+    renderWithProviders(<AwsControlPage />)
+
+    const notice = await screen.findByTestId(NOTICE)
+    expect(notice).toHaveTextContent(i18nT('apps.awsControl.page.approval_needed'))
+    expect(notice).not.toHaveTextContent(i18nT(APPROVAL))
+    expect(within(notice).getByTestId('review-permissions')).toBeTruthy()
+  })
+
+  it('names a missing key in its own words, with nothing to approve', async () => {
+    vi.mocked(awsControlApi.accounts).mockResolvedValue(accountsPayload({ nightlyOff: 'no_working_key' }))
+    renderWithProviders(<AwsControlPage />)
+
+    const notice = await screen.findByTestId(NOTICE)
+    expect(notice).toHaveTextContent(i18nT('apps.awsControl.page.nightly_off_no_key'))
+    expect(within(notice).queryByTestId('review-permissions')).toBeNull()
+  })
+
+  it('says nothing while nothing holds the nightly back', async () => {
+    vi.mocked(awsControlApi.accounts).mockResolvedValue(accountsPayload({ nightlyOff: null }))
+    renderWithProviders(<AwsControlPage />)
+
+    await screen.findByTestId('overview-pane')
+    expect(screen.queryByTestId(NOTICE)).toBeNull()
+  })
+})
+
 describe('edge states', () => {
   it('renders the standard disabled-app state on a 403 app_disabled, with no rail', async () => {
     vi.mocked(awsControlApi.accounts).mockRejectedValue(new AwsControlError('app_disabled', 403))

@@ -207,6 +207,34 @@ describe('DrivePage sections: backup, access, CLI drawer', () => {
     expect(screen.queryByTestId('backup-left-out-snapshot')).toBeNull()
   })
 
+  it('says the chat pictures were left out for want of permission, and where to give it', async () => {
+    vi.mocked(awsControlApi.backup).mockResolvedValue({
+      ...emptyBackup,
+      runs: {
+        sessions: { key: 'sess-1', bytes: 2048, at: '2026-08-24T00:00:00Z', left_out: 3, pictures_held: true },
+      },
+    })
+
+    await renderDrive('backup')
+
+    const line = await screen.findByTestId('backup-pictures-held-sessions')
+    expect(line).toHaveTextContent('Chat pictures were left out because you had not allowed them for this app.')
+    expect(within(line).getByTestId('review-permissions').getAttribute('href')).toBe('/apps/detail/aws-control')
+  })
+
+  it('names the waiting permission when a backup started by hand is refused', async () => {
+    vi.mocked(awsControlApi.backup).mockResolvedValue(emptyBackup)
+    vi.mocked(awsControlApi.backupRun).mockRejectedValue(new AwsControlError('not_approved', 403))
+
+    await renderDrive('backup')
+    fireEvent.click(await screen.findByTestId('backup-run-snapshot'))
+
+    expect(await screen.findByTestId('backup-error-snapshot')).toHaveTextContent(
+      'Could not start the backup. This app has new permissions that wait for your approval.',
+    )
+    expect(screen.getByTestId('review-permissions')).toBeTruthy()
+  })
+
   it('names a single left-out entry in the singular', async () => {
     vi.mocked(awsControlApi.backup).mockResolvedValue({
       ...emptyBackup,

@@ -19,7 +19,7 @@ from .identity import KIND_SESSIONS, KIND_SNAPSHOT
 from .ledger import last_runs
 from .state import (
     NIGHTLY_FAILURE_STATE_KEY,
-    NIGHTLY_NO_KEY_STATE_KEY,
+    NIGHTLY_SKIP_STATE_KEY,
     _account_state,
     _account_view,
     _held_runs,
@@ -238,6 +238,7 @@ def record_nightly_failure(
     error: str = "",
     *,
     run_witness: Optional[tuple[str, int]],
+    approval: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Record that one UNATTENDED attempt was made and failed. Never raises.
 
@@ -269,6 +270,9 @@ def record_nightly_failure(
     account that just backed up and skews the next genuine failure's count by one, so
     every ambiguity here resolves toward attempting the backup -- the same posture
     :func:`_backoff_withholds` and :func:`_a_day_since_last_run` take.
+
+    ``approval`` marks a failure that is a permission waiting for the owner
+    (:func:`nightly_waits_for_approval`).
 
     SCHEDULED callers only: an owner pressing the button is present, sees the
     failure, and chooses whether to try again, so recording their attempt here would
@@ -309,6 +313,7 @@ def record_nightly_failure(
         # redactor cannot match), and a non-string or unrenderable message, or one the
         # scrub cannot run over, stores empty rather than raising.
         "error": sanitize_label(error, limit=FAILURE_ERROR_MAX_CHARS),
+        **({"approval": True} if approval else {}),
     }
 
     def mutate(state: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -534,9 +539,9 @@ def _backoff_withholds(account: str, kind: str, now: Optional[dt.datetime]) -> b
 def nightly_enabled_any_account() -> bool:
     """Whether ANY connected account has the snapshot or sessions grant on.
 
-    The ``no working key`` skip is install-global and fires before any account
-    resolves, so it has no account to read a grant from -- but recording it for an
-    install that never asked for an unattended backup would be noise, not a signal.
+    The nightly skip is install-global and fires before any account resolves, so it has
+    no account to read a grant from -- but recording it for an install that never asked
+    for an unattended backup would be noise, not a signal.
     So the record is written only when SOMETHING is scheduled: the owner turned on
     nightly snapshots or nightly transcripts for at least one account. Reads the
     same ``accounts`` map :func:`nightly_enabled` reads per account, through
@@ -553,22 +558,41 @@ def nightly_enabled_any_account() -> bool:
     return False
 
 
-def record_nightly_no_key_skip() -> bool:
-    """Record one wake skipped because no registered key resolved. Never raises.
+#: Why the nightly loop skips every wake, as the skip record and the accounts read name it.
+#: Fixed tokens, so the page words each in the reader's own language.
+SKIP_NO_KEY = "no_working_key"
+SKIP_NOT_APPROVED = "not_approved"
+
+
+def nightly_waits_for_approval(account: str) -> bool:
+    """Whether an enabled nightly of *account* last failed on a permission that waits.
+
+    The failure row stands until a run of that kind completes, so this keeps answering
+    True while the backoff holds the next attempt back.
+    """
+    failures = nightly_failures(account)
+    return any(
+        failures.get(kind, {}).get("approval") is True and enabled(account)
+        for kind, enabled in _NIGHTLY_CONSENT_READERS.items()
+    )
+
+
+def record_nightly_skip(reason: str) -> bool:
+    """Record one wake skipped for *reason*, a ``SKIP_*`` token. Never raises.
 
     Returns True when the CALLER should emit a WARNING for this skip, and False
     when it should stay quiet. The loop wakes every half hour, so warning on each
     wake would be 48 log lines a day for one standing condition; this returns True
-    only once per STREAK -- the first wake that finds the install with a working
-    key gone -- and False for every wake after, until :func:`clear_nightly_no_key_skip`
-    resets it. That is the ``at least one WARNING per skip streak (not one per
-    30-minute wake)`` the reported issue asks for.
+    only once per STREAK -- the first wake skipped for this reason -- and False for
+    every wake after, until :func:`clear_nightly_skip` resets it. Another reason
+    starts a new streak, because it asks the owner for something else.
 
     The record is INSTALL-GLOBAL (top level, not under ``accounts``): the skip is
     decided before any account is resolved. It carries ``since`` (when the streak
     began, so a reader can say ``skipped since <date>``), ``at`` (the
-    latest wake) and ``consecutive`` (the streak length). A usable ``since`` is
-    CARRIED across wakes, so it keeps describing the day the key went away; an
+    latest wake), ``consecutive`` (the streak length) and, once
+    :func:`mark_nightly_skip_notified` ran, ``notified``. A usable ``since`` is
+    CARRIED across wakes, so it keeps describing the day the streak began; an
     unusable ``since`` is stamped at the current wake while a valid
     ``consecutive`` keeps the streak count. ``at`` advances each wake.
 
@@ -581,16 +605,18 @@ def record_nightly_no_key_skip() -> bool:
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
 
     def mutate(state: dict[str, Any]) -> bool:
-        previous = state.get(NIGHTLY_NO_KEY_STATE_KEY)
+        previous = state.get(NIGHTLY_SKIP_STATE_KEY)
         prev_streak = 0
         since = now_iso
-        if isinstance(previous, dict):
+        notified = False
+        if isinstance(previous, dict) and previous.get("reason") == reason:
             held = previous.get("consecutive")
             # ``type(...) is int`` not ``isinstance``, the spelling this module uses
             # on ``sequence``/``consecutive``: ``True`` is an ``int`` subclass, so a
             # corrupted document carrying a bool must not read as a previous wake.
             if type(held) is int and held > 0:
                 prev_streak = held
+                notified = previous.get("notified") is True
             carried = previous.get("since")
             # Carry ``since`` only when it is a usable timestamp, validated the way
             # ``_backoff_withholds`` validates ``at``. An unusable timestamp restamps
@@ -603,13 +629,12 @@ def record_nightly_no_key_skip() -> bool:
                     pass
                 else:
                     since = carried
-        state[NIGHTLY_NO_KEY_STATE_KEY] = {
+        state[NIGHTLY_SKIP_STATE_KEY] = {
             "consecutive": prev_streak + 1,
             "since": since,
             "at": now_iso,
-            # Fixed reason token, so the surface renders it in the reader's own
-            # language rather than a sentence chosen here.
-            "reason": "no_working_key",
+            "reason": reason,
+            **({"notified": True} if notified else {}),
         }
         # Warn only on the first wake of the streak.
         return prev_streak == 0
@@ -618,7 +643,8 @@ def record_nightly_no_key_skip() -> bool:
         return bool(_locked_state_update(mutate))
     except OSError as exc:
         logger.warning(
-            "aws-control nightly: no working AWS key, and the skip could not be recorded: %s",
+            "aws-control nightly: skipped (%s), and the skip could not be recorded: %s",
+            reason,
             exc,
         )
         # Could not persist the streak, so the caller cannot rely on once-per-streak
@@ -626,22 +652,63 @@ def record_nightly_no_key_skip() -> bool:
         return True
 
 
-def clear_nightly_no_key_skip() -> None:
-    """Drop the install-global no-working-key skip record. Never raises.
+def nightly_skip_to_tell(now: Optional[dt.datetime] = None) -> bool:
+    """Whether the owner has yet to be told of the standing skip, and it is time to.
 
-    Called the moment a key resolves again (the loop reached an account), so the
-    streak and its ``since`` do not survive into a period when backups are working
-    again. A no-op when there is no record. Never raises, for the same reason
-    :func:`record_nightly_no_key_skip` does not: this runs on the healthy path and
-    an unwritable state file must not turn a recovered nightly into a crash. A
-    clear that did not land leaves a stale record the next wake overwrites or the
-    next success clears.
+    A permission that waits stops every wake until the owner acts, so it is told at once.
+    A key that does not work is told once it has stopped the nightly for a whole window:
+    one that expires overnight and is renewed in the morning costs no backup.
+    """
+    record = nightly_skip()
+    if record is None or record.get("notified") is True:
+        return False
+    if record.get("reason") != SKIP_NO_KEY:
+        return True
+    try:
+        since = dt.datetime.fromisoformat(str(record.get("since")))
+        elapsed = ((now or dt.datetime.now(dt.timezone.utc)) - since).total_seconds()
+    except (TypeError, ValueError):
+        return False
+    return elapsed >= NIGHTLY_WINDOW_SECS
+
+
+def mark_nightly_skip_notified() -> None:
+    """Record that the owner was told of the standing skip. Never raises.
+
+    Written after the note was accepted, not before, so a note that did not get through
+    is tried again on the next wake.
     """
 
     def mutate(state: dict[str, Any]) -> None:
-        state.pop(NIGHTLY_NO_KEY_STATE_KEY, None)
+        record = state.get(NIGHTLY_SKIP_STATE_KEY)
+        if isinstance(record, dict):
+            record["notified"] = True
 
-    if NIGHTLY_NO_KEY_STATE_KEY not in read_state():
+    try:
+        _locked_state_update(mutate)
+    except OSError as exc:
+        logger.warning(
+            "aws-control nightly: the owner was told of the skip, and that could not be "
+            "recorded, so they may be told again: %s",
+            exc,
+        )
+
+
+def clear_nightly_skip() -> None:
+    """Drop the install-global skip record. Never raises.
+
+    Called on every wake nothing holds back, so the streak and its ``since`` do not
+    survive into a period when backups are working again. A no-op when there is no
+    record. Never raises, for the same reason :func:`record_nightly_skip` does not:
+    this runs on the healthy path and an unwritable state file must not turn a
+    recovered nightly into a crash. A clear that did not land leaves a stale record
+    the next wake overwrites or clears.
+    """
+
+    def mutate(state: dict[str, Any]) -> None:
+        state.pop(NIGHTLY_SKIP_STATE_KEY, None)
+
+    if NIGHTLY_SKIP_STATE_KEY not in read_state():
         # The healthy path calls this on every wake. An unlocked display read
         # answers the usual "no record" case, so that wake takes no lock and does
         # not rewrite the state file; a record written after this read is cleared
@@ -651,30 +718,29 @@ def clear_nightly_no_key_skip() -> None:
         _locked_state_update(mutate)
     except OSError as exc:
         logger.warning(
-            "aws-control nightly: a working AWS key resolved but the stale "
-            "no-working-key skip record could not be cleared: %s",
+            "aws-control nightly: nothing holds the nightly back, but the stale skip "
+            "record could not be cleared: %s",
             exc,
         )
 
 
-def nightly_no_key_skip() -> Optional[dict[str, Any]]:
-    """The install-global no-working-key skip record, or ``None``.
+def nightly_skip() -> Optional[dict[str, Any]]:
+    """The install-global skip record, or ``None``.
 
-    ``{"consecutive": int, "since": iso8601, "at": iso8601, "reason": str}`` while
-    the nightly loop is skipping every wake for want of a working key, and ``None``
-    once one resolves (the record is cleared). Served by the accounts read as
-    ``nightlyNoKeySkip``, so a caller can tell an operator their nightly has been
-    skipped since a particular day -- which neither ``runs`` (it records successes)
-    nor :func:`nightly_failures` (it is per account, and this skip has none) can say.
-    NO console renderer reads it: the surface is HTTP only, and the gateway log's
-    once-per-streak WARNING is the other place the skip appears.
+    ``{"consecutive": int, "since": iso8601, "at": iso8601, "reason": str}``, plus
+    ``"notified": True`` once the owner was told, while the nightly loop is skipping
+    every wake, and ``None`` once nothing holds it back. The loop reads ``notified``
+    from it, and the accounts read serves it as ``nightlyNoKeySkip``, so a caller can
+    tell an operator their nightly has been skipped since a particular day. It is as old
+    as the latest wake, so the page's own sentence comes from ``nightlyOff`` beside it,
+    which is worked out on each read.
 
     Read under ``_run_lock`` and returned as a shallow copy, the way
     :func:`nightly_failures` serves its rows, so a caller cannot mutate the live
     state dict. A non-dict value reads as absent.
     """
     with _run_lock:
-        record = read_state().get(NIGHTLY_NO_KEY_STATE_KEY)
+        record = read_state().get(NIGHTLY_SKIP_STATE_KEY)
         if not isinstance(record, dict):
             return None
         return dict(record)

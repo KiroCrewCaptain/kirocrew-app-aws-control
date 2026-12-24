@@ -2,13 +2,13 @@
 
 The settings routes (the nightly toggles, retention, Layer B, the label) and the
 nightly loop write the backup state under its lock, which a running backup upload can
-hold while it uploads. So each of those nine writes runs on the app's own pool
+hold while it uploads. So each of those ten writes runs on the app's own pool
 (``backend/state_pool.py``), never through ``asyncio.to_thread`` on the loop's
 default executor, the gateway's shared pool.
 
 No test here holds the lock or parks a call on any thread. The proof is the loop's
 default executor replaced by :class:`_StateWriteTripwire`, which refuses at submit
-any call of one of the nine writers and runs everything else, and the name of the
+any call of one of the ten writers and runs everything else, and the name of the
 thread each writer ran on. A route or loop that hands a writer to
 ``asyncio.to_thread`` has its submit refused and raises, so the route and loop tests
 need no part of ``state_pool`` and fail on a tree that does.
@@ -58,8 +58,9 @@ _BACKUP_WRITERS = (
     "set_retention_keep",
     "set_sessions_layer_b",
     "set_install_label",
-    "record_nightly_no_key_skip",
-    "clear_nightly_no_key_skip",
+    "record_nightly_skip",
+    "clear_nightly_skip",
+    "mark_nightly_skip_notified",
 )
 
 
@@ -86,7 +87,7 @@ def _writer_in(*callables: Any) -> str | None:
 class _StateWriteTripwire(ThreadPoolExecutor):
     """The loop's default executor, standing in for the gateway's shared pool.
 
-    A call that is, or wraps through ``functools.partial``, one of the nine state
+    A call that is, or wraps through ``functools.partial``, one of the ten state
     writers is recorded and refused at submit, before it runs. Anything else runs on
     the tripwire's one worker.
     """
@@ -223,6 +224,16 @@ def _no_working_key(scheduled: bool) -> list[Any]:
     ]
 
 
+def _a_skip_the_owner_is_told_of() -> list[Any]:
+    """The skip stands, unannounced, and the gateway takes the note."""
+    return [
+        *_no_working_key(True),
+        mock.patch.object(backup_mod, "record_nightly_skip", return_value=True),
+        mock.patch.object(backup_mod, "nightly_skip", return_value={"consecutive": 1}),
+        mock.patch.object(hooks.notify, "nightly_off", AsyncMock(return_value=True)),
+    ]
+
+
 def _a_drive_lookup_that_raises() -> list[Any]:
     """A key resolves and a snapshot is due, then the drive lookup raises."""
     return [
@@ -251,11 +262,12 @@ def _a_drive_lookup_that_raises() -> list[Any]:
 #: The setup failure writes through ``_nightly_setup_failure``, so its record shows
 #: where that writer ran.
 _NIGHTLY_WRITES: dict[str, tuple[Callable[[], list[Any]], dict[str, Any]]] = {
-    "no-key-skip": (lambda: _no_working_key(True), {"record_nightly_no_key_skip": True}),
-    "clear-skip": (lambda: _no_working_key(False), {"clear_nightly_no_key_skip": None}),
+    "no-key-skip": (lambda: _no_working_key(True), {"record_nightly_skip": True}),
+    "told": (_a_skip_the_owner_is_told_of, {"mark_nightly_skip_notified": None}),
+    "clear-skip": (lambda: _no_working_key(False), {"clear_nightly_skip": None}),
     "setup-failure": (
         _a_drive_lookup_that_raises,
-        {"clear_nightly_no_key_skip": None, "record_nightly_failure": None},
+        {"clear_nightly_skip": None, "record_nightly_failure": None},
     ),
 }
 
@@ -445,9 +457,9 @@ def test_only_the_routes_and_the_nightly_loop_use_the_state_pool() -> None:
 _POOLED = sorted(
     [
         ("backend/hooks.py", "_nightly_setup_failure"),
-        ("backend/hooks.py", "backup_mod.clear_nightly_no_key_skip"),
-        ("backend/hooks.py", "backup_mod.clear_nightly_no_key_skip"),
-        ("backend/hooks.py", "backup_mod.record_nightly_no_key_skip"),
+        ("backend/hooks.py", "backup_mod.clear_nightly_skip"),
+        ("backend/hooks.py", "backup_mod.mark_nightly_skip_notified"),
+        ("backend/hooks.py", "backup_mod.record_nightly_skip"),
         ("backend/routes_parts/backups.py", "backup_mod.set_install_label"),
         ("backend/routes_parts/backups.py", "backup_mod.set_retention_keep"),
         ("backend/routes_parts/backups.py", "backup_mod.set_sessions_layer_b"),

@@ -37,6 +37,7 @@ from typing import Any
 from . import _host
 from . import accounts as accounts_mod
 from . import backup as backup_mod
+from . import notify
 from . import seams as seams_mod
 from ._host import JobError, UnknownJobKind, get_sdk
 from .state_pool import run_state_write, start_state_pool, stop_state_pool
@@ -91,7 +92,9 @@ def _nightly_setup_failure(account: str, kind: str, exc: BaseException, witness:
     backup_mod._nightly_audit(
         "backup_nightly", backup_mod._nightly_subject(kind), "failed", error=str(exc)
     )
-    backup_mod.record_nightly_failure(account, kind, str(exc), run_witness=witness)
+    backup_mod.record_nightly_failure(
+        account, kind, str(exc), run_witness=witness, approval=_host.waits_for_approval(exc)
+    )
 
 
 def _nightly_setup_cancelled(kind: str) -> None:
@@ -120,13 +123,49 @@ async def _run_once(sdk: Any) -> None:
     testable without a live app context. The loop fetches the live SDK each wake
     (see :func:`_loop`); a direct caller passes one in. The S3 ticket the wake's
     consent check obtains serves this wake's own calls (the drive lookup) alone.
+
+    A wake that could not back anything up for a reason only the owner can clear is
+    recorded, and the owner is told once per streak. Only when something is actually
+    scheduled: an install that never enabled a nightly stays silent. The record is
+    dropped on the first wake nothing holds back, so the next streak tells them again.
     """
     with _host.consent_scope():
-        await _wake(sdk)
+        reason = await _wake(sdk)
+    if reason == _UNDECIDED:
+        # A key resolved, so a "no working key" streak is over. Whether a permission still
+        # waits was not asked, so a record of that, and that the owner was told, stands.
+        standing = await asyncio.to_thread(backup_mod.nightly_skip)
+        if standing is not None and standing.get("reason") == backup_mod.SKIP_NOT_APPROVED:
+            return
+        reason = None
+    if reason is None or not await asyncio.to_thread(backup_mod.nightly_enabled_any_account):
+        await run_state_write(backup_mod.clear_nightly_skip)
+        return
+    if await run_state_write(backup_mod.record_nightly_skip, reason):
+        logger.warning(
+            "aws-control nightly: the nightly backup is being skipped (%s); it will stay "
+            "skipped until the owner acts (the accounts read reports it as nightlyOff)",
+            reason,
+        )
+    # A skip that could not be recorded sends no note: it could not be marked as sent,
+    # so every wake would send one.
+    if not await asyncio.to_thread(backup_mod.nightly_skip_to_tell):
+        return
+    if await notify.nightly_off(reason):
+        await run_state_write(backup_mod.mark_nightly_skip_notified)
 
 
-async def _wake(sdk: Any) -> None:
-    """:func:`_run_once` inside its consent scope."""
+#: What a wake answers when a passing fault ended it before it could tell whether a
+#: permission waits.
+_UNDECIDED = "undecided"
+
+
+async def _wake(sdk: Any) -> str | None:
+    """:func:`_run_once` inside its consent scope.
+
+    Answers why the nightly cannot run until the owner acts (a ``backup.SKIP_*``
+    token), ``None``, or :data:`_UNDECIDED`.
+    """
     # Same resolution the consent card and the HTTP handlers use, so the key this
     # unattended loop runs under is the key the grant was recorded for. A raw
     # registry-default read would pick an unhealthy default over the account's
@@ -135,43 +174,23 @@ async def _wake(sdk: Any) -> None:
     # nothing to back up, so the loop stops rather than naming one it cannot use.
     # Costs one probe sweep per wake (free STS calls, concurrency-bounded,
     # snapshot-cached); the correct key is worth it.
-    resolved = await accounts_mod.resolve_default_account_profile()
+    try:
+        resolved = await accounts_mod.resolve_default_account_profile()
+    except PermissionError as exc:
+        if not _host.waits_for_approval(exc):
+            raise
+        logger.info("aws-control nightly: a permission waits for the owner; skipping")
+        return backup_mod.SKIP_NOT_APPROVED
     if resolved is None:
         # Covers both "nothing registered" and "the default account has no
-        # working key"; the accounts pane is where the difference is visible.
-        #
-        # An install that turned a nightly backup ON and now has no working key
-        # would otherwise discover that only at the host loss the backup exists to
-        # survive: the loop skips every 30-minute wake with one INFO line nobody
-        # reads, and writes no run or failure record because none can be keyed to
-        # an account that did not resolve. So record an install-global skip the
-        # accounts read serves as `nightlyNoKeySkip` (with the day the streak
-        # began) and WARN once per streak rather than once per wake. Only when
-        # something is actually scheduled -- an install that never enabled a
-        # nightly must stay silent. The record is cleared below the moment a key
-        # resolves again.
-        if await asyncio.to_thread(backup_mod.nightly_enabled_any_account):
-            should_warn = await run_state_write(backup_mod.record_nightly_no_key_skip)
-            if should_warn:
-                logger.warning(
-                    "aws-control nightly: no working AWS key, so the nightly backup "
-                    "is being skipped; it will stay skipped until a registered key "
-                    "resolves (the accounts read reports it as nightlyNoKeySkip)"
-                )
-            else:
-                logger.info("aws-control nightly: still no working AWS key; skipping")
-        else:
-            # Nothing is scheduled, so a standing streak is over: drop its record
-            # so the accounts read stops serving it and a nightly turned on later
-            # starts a fresh streak that warns.
-            await run_state_write(backup_mod.clear_nightly_no_key_skip)
-            logger.info("aws-control nightly: no healthy registered key; skipping")
-        return
+        # working key"; the accounts pane is where the difference is visible. An
+        # identity check the gateway refused until the owner approves it reads as no
+        # working key too, and asks the owner for something else.
+        logger.info("aws-control nightly: no healthy registered key; skipping")
+        if accounts_mod.identity_check_waits():
+            return backup_mod.SKIP_NOT_APPROVED
+        return backup_mod.SKIP_NO_KEY
     profile, region = resolved
-    # A key resolved, so a standing "no working key" skip streak (if any) is over:
-    # drop the install-global record before anything else, so the backup status
-    # read stops reporting a skip the moment backups can run again.
-    await run_state_write(backup_mod.clear_nightly_no_key_skip)
     # Backup state is keyed per account, so the loop resolves which
     # account the default profile is actually pointing at right now. The snapshot
     # above has a TTL, so this live probe is what the account id may be trusted
@@ -193,11 +212,20 @@ async def _wake(sdk: Any) -> None:
             "aws-control nightly: the identity check was refused (%s); skipping",
             getattr(exc, "reason", "refused"),
         )
-        return
+        return backup_mod.SKIP_NOT_APPROVED if _host.waits_for_approval(exc) else _UNDECIDED
     if not identity.ok or not identity.account:
+        # The key worked in the sweep above, so this is a passing fault: a key that
+        # stays broken fails the next wake's sweep, which reports it.
         logger.info("aws-control nightly: account unresolved; skipping")
-        return
+        return _UNDECIDED
     account = identity.account
+    # A run refused over a permission that waits fails after its wake has ended, so the
+    # wakes that follow report it, until a run completes.
+    held = (
+        backup_mod.SKIP_NOT_APPROVED
+        if await asyncio.to_thread(backup_mod.nightly_waits_for_approval, account)
+        else None
+    )
     # Two independent grants, each read on its own. A wake proceeds when EITHER
     # is due, so a snapshot that already ran today cannot swallow the window the
     # transcripts were authorized for -- and neither bit is ever inferred from
@@ -213,11 +241,11 @@ async def _wake(sdk: Any) -> None:
             gap = await asyncio.to_thread(backup_mod.scheduled_sessions_blocked_reason)
             if gap:
                 logger.info("aws-control nightly: transcripts withheld -- %s", gap)
-        return
+        return held
     # The gateway's consent check (``ctx.aws_cli.authorize``): the recorded grant and
     # a live account check. A refusal is logged and audited by the gateway itself.
     if await _host.authorize(SERVICE_S3, profile, region) is None:
-        return
+        return held
     # The kinds this wake is actually for. A transcripts-only wake must not claim
     # a snapshot run, so each due bit gates its own kind independently.
     due_kinds = [
@@ -264,10 +292,10 @@ async def _wake(sdk: Any) -> None:
         for kind in due_kinds:
             await run_state_write(_nightly_setup_failure, account, kind, exc, witnesses[kind])
         logger.warning("aws-control nightly: drive lookup failed", exc_info=True)
-        return
+        return backup_mod.SKIP_NOT_APPROVED if _host.waits_for_approval(exc) else held
     if not bucket:
         logger.info("aws-control nightly: no drive yet; skipping")
-        return
+        return held
     # Claim each due kind through the Job SDK, the SAME call the owner click makes,
     # rather than running the backup on a bare thread. Claiming through the SDK
     # is what makes the run recorded and dedupable:
@@ -307,6 +335,7 @@ async def _wake(sdk: Any) -> None:
             )
         except (JobError, UnknownJobKind):
             logger.warning("aws-control nightly: could not claim %s run", kind, exc_info=True)
+    return held
 
 
 async def _loop() -> None:

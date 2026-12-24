@@ -217,15 +217,45 @@ class TestARefusalSendsNothing:
             run.call()
         _nothing_sent(run)
 
-    @pytest.mark.parametrize("reason", ["not_declared", "not_approved", "not_enabled"])
-    def test_a_grant_the_gateway_refuses_fails_the_run_with_its_code(self, run, reason):
+    @pytest.mark.parametrize(
+        ("reason", "said"),
+        [
+            ("not_declared", "wait for your approval on the app's page"),
+            ("not_approved", "wait for your approval on the app's page"),
+            ("not_enabled", r"snapshot export \(not_enabled\)"),
+        ],
+    )
+    def test_a_grant_the_gateway_refuses_fails_the_run_saying_why(self, run, reason, said):
         with gateway_snapshot(_engine(b"{}")) as seen, host_data_granted(reason):
-            with pytest.raises(RuntimeError, match=rf"snapshot export \({reason}\)") as raised:
+            with pytest.raises(RuntimeError, match=said) as raised:
                 run.call()
         assert isinstance(raised.value.__cause__, PermissionError)
         assert seen["built"] == [], "a refused export builds nothing"
         _nothing_sent(run)
         assert exports_left() == []
+
+    @pytest.mark.parametrize(("reason", "waits"), [("not_approved", True), ("not_enabled", False)])
+    def test_a_scheduled_run_records_whether_a_permission_waits(
+        self, run, monkeypatch, reason, waits
+    ):
+        """Through the job runner, so the refusal is read off the error the run ends with."""
+        monkeypatch.setattr(storage, "find_drive", lambda *a, **k: "bkt")
+        monkeypatch.setattr(backup, "other_install_ids", lambda *a, **k: [])
+        backup.set_nightly(ACCOUNT, True)
+        claimed = SimpleNamespace(dedupe_key=ACCOUNT)
+        runner = backup.make_job_runner(
+            SimpleNamespace(get=lambda _id: claimed), backup.KIND_SNAPSHOT
+        )
+        params = {
+            backup.JOB_PARAM_CALLER: backup.CALLER_SCHEDULED,
+            backup.JOB_PARAM_PROFILE: "p",
+            backup.JOB_PARAM_REGION: "us-west-2",
+        }
+        with gateway_snapshot(_engine(b"{}")), host_data_granted(reason):
+            with pytest.raises(RuntimeError):
+                runner(SimpleNamespace(run_id="r", params=params))
+        assert backup.nightly_failures(ACCOUNT)[backup.KIND_SNAPSHOT]["consecutive"] == 1
+        assert backup.nightly_waits_for_approval(ACCOUNT) is waits
 
     def test_a_redaction_that_cannot_complete_sends_nothing_and_repeats_nothing(self, run):
         from kiro_crew import snapshot as engine

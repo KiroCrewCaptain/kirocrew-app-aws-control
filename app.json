@@ -77,6 +77,15 @@
       "export.conversations"
     ]
   },
+  "notifications": {
+    "channels": [
+      {
+        "id": "backup",
+        "name": "Backup",
+        "icon": "Archive"
+      }
+    ]
+  },
   "tags": [
     "aws",
     "accounts",

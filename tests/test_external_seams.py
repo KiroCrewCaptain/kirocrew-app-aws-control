@@ -431,6 +431,8 @@ class TestHostDataSeams:
             aws_profiles_sdk.REGISTRY_UNWRITABLE,
             aws_profiles_sdk.CONSENT_UNWRITABLE,
             artifact_library_sdk.UNREADABLE,
+            "not_approved",  # a permission waits for the owner
+            "not_declared",
         }
         assert set(routes._REFUSALS) == named
 
