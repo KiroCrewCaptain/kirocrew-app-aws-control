@@ -128,6 +128,51 @@ function runLeftOut(kind: BackupKind, run: BackupRun | undefined): number {
   return typeof count === 'number' && Number.isInteger(count) && count > 0 ? count : 0
 }
 
+/* The files the last snapshot run left out, or null for none to report. Only a
+   positive whole number counts, as above; a name that is not text is dropped. */
+function runFilesLeftOut(run: BackupRun | undefined): { count: number; names: string[] } | null {
+  const said = run?.files_left_out
+  if (!said || !Number.isInteger(said.count) || said.count <= 0) return null
+  const names = Array.isArray(said.names) ? said.names.filter(name => typeof name === 'string') : []
+  return { count: said.count, names }
+}
+
+/** File names shown before the reader asks for all of them. */
+const LEFT_OUT_NAMES_CAP = 5
+
+/** Which files the last snapshot goes without: how many, then their paths as plain text. */
+function FilesLeftOut({ count, names }: { count: number; names: string[] }) {
+  const [all, setAll] = useState(false)
+  const shown = all ? names : names.slice(0, LEFT_OUT_NAMES_CAP)
+  const unnamed = count - names.length
+  return (
+    <div className="text-[12px] text-warn" data-testid="backup-files-left-out">
+      {i18nT('apps.awsControl.console.backup_files_left_out', { count, items: fmtNumber(count) })}
+      {shown.length > 0 && (
+        <ul className="m-0 max-h-48 list-none overflow-y-auto p-0 pl-3 text-muted">
+          {shown.map(name => (
+            <li key={name} dir="auto" className="break-all">{name}</li>
+          ))}
+        </ul>
+      )}
+      {names.length > shown.length && (
+        <button
+          onClick={() => setAll(true)}
+          className="cursor-pointer border-none bg-transparent p-0 pl-3 text-left text-[12px] text-muted underline hover:text-text"
+          data-testid="backup-files-left-out-all"
+        >
+          {i18nT('apps.awsControl.console.backup_files_left_out_all', { count: names.length, items: fmtNumber(names.length) })}
+        </button>
+      )}
+      {unnamed > 0 && (
+        <div className="pl-3 text-muted" data-testid="backup-files-left-out-unnamed">
+          {i18nT('apps.awsControl.console.backup_files_left_out_unnamed', { count: unnamed, items: fmtNumber(unnamed) })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 const BACKUP_KIND_LABEL_KEY: Record<BackupKind, string> = {
   snapshot: 'apps.awsControl.console.backup_kind_snapshot',
   sessions: 'apps.awsControl.console.backup_kind_sessions',
@@ -205,6 +250,7 @@ function BackupRow({
   // stop spinning -- which is itself a false statement about what happened.
   const failed = !busy ? (job?.lastFailed ?? null) : null
   const leftOut = runLeftOut(kind, run)
+  const filesLeftOut = kind === 'snapshot' ? runFilesLeftOut(run) : null
   // Which refusals a retry can actually clear, enumerated from the route rather
   // than special-cased one at a time. `aws_call_failed` is a 502 from a live AWS
   // call and is the only genuinely transient one; a transport-level `http_5xx`
@@ -252,6 +298,7 @@ function BackupRow({
             {i18nT('apps.awsControl.console.backup_left_out', { count: leftOut, items: fmtNumber(leftOut) })}
           </div>
         )}
+        {filesLeftOut && <FilesLeftOut {...filesLeftOut} />}
         {leftOut > 0 && run?.pictures_held === true && (
           <div className="text-[12px] text-warn" data-testid={`backup-pictures-held-${kind}`}>
             {i18nT('apps.awsControl.console.backup_pictures_held')}{' '}

@@ -210,6 +210,63 @@ class TestTheUploadIsTheGatewaysExport:
         assert exports_left() == []
 
 
+def _archive(tmp_path: Path) -> bytes:
+    return _tar(tmp_path / "one.tar.gz", {f"{ROOT}/config.json": b"{}"}).read_bytes()
+
+
+class TestTheRunNamesTheFilesTheGatewayLeftOut:
+    def _answers(self, run, bound_ctx, monkeypatch, body: bytes, **answer: Any) -> dict[str, Any]:
+        monkeypatch.setattr(
+            bound_ctx, "host_exports", _OneExport(bound_ctx.data_dir, body, **answer)
+        )
+        return run.call()
+
+    def test_the_record_holds_the_number_and_the_names(self, run, bound_ctx, monkeypatch, tmp_path):
+        names = [
+            "workspace/cat.png",
+            "uploads/a b.pdf",
+            "bad\nname",
+            7,
+            "",
+            "x" * 513,
+            "caf\u00e9.png",
+        ]
+        record = self._answers(
+            run, bound_ctx, monkeypatch, _archive(tmp_path), leftOut=9, leftOutNames=names
+        )
+        kept = ["workspace/cat.png", "uploads/a b.pdf", "caf\u00e9.png"]
+        assert record["files_left_out"] == {"count": 9, "names": kept}
+        assert backup.last_runs(ACCOUNT)[backup.KIND_SNAPSHOT]["files_left_out"]["count"] == 9
+        # The retention sweep reads the sessions' count, and a snapshot adds none to it.
+        assert "left_out" not in record and backup.uploaded_left_out(ACCOUNT) == {}
+
+    @pytest.mark.parametrize("answer", [{}, {"leftOut": 0}, {"leftOut": True}, {"leftOut": "3"}])
+    def test_nothing_left_out_adds_nothing(self, run, bound_ctx, monkeypatch, tmp_path, answer):
+        record = self._answers(run, bound_ctx, monkeypatch, _archive(tmp_path), **answer)
+        assert "files_left_out" not in record
+
+    def test_a_new_file_that_is_left_out_makes_a_new_backup(
+        self, run, bound_ctx, monkeypatch, tmp_path
+    ):
+        # The archive's files are the same; only the list in its manifest is another one,
+        # and a restore keeps the live files on that list.
+        monkeypatch.setattr(backup, "_unchanged_baseline", _same_tree)
+        body = _archive(tmp_path)
+        first = {"leftOut": 1, "leftOutNames": ["workspace/a.png"]}
+        second = {"leftOut": 2, "leftOutNames": ["workspace/a.png", "workspace/b.png"]}
+        assert self._answers(run, bound_ctx, monkeypatch, body, **first)["uploaded"] is True
+        skipped = self._answers(run, bound_ctx, monkeypatch, body, **first)
+        assert skipped["uploaded"] is False and skipped["files_left_out"]["count"] == 1
+        again = self._answers(run, bound_ctx, monkeypatch, body, **second)
+        assert again["uploaded"] is True and again["files_left_out"]["count"] == 2
+
+
+def _same_tree(account: str, kind: str, tree: str, *_a: Any, **_k: Any) -> Any:
+    """The baseline check without its call to the drive."""
+    prior = backup.last_runs(account).get(kind)
+    return prior if prior and prior["tree"] == tree else None
+
+
 class TestARefusalSendsNothing:
     def test_a_context_without_the_seam_refuses_the_run(self, run, bound_ctx, monkeypatch):
         monkeypatch.setattr(bound_ctx, "host_exports", None)
@@ -257,7 +314,7 @@ class TestARefusalSendsNothing:
         assert backup.nightly_failures(ACCOUNT)[backup.KIND_SNAPSHOT]["consecutive"] == 1
         assert backup.nightly_waits_for_approval(ACCOUNT) is waits
 
-    def test_a_redaction_that_cannot_complete_sends_nothing_and_repeats_nothing(self, run):
+    def test_a_redaction_that_cannot_complete_sends_nothing_and_says_what_stopped_it(self, run):
         from kiro_crew import snapshot as engine
 
         def cannot(bundle: Path, work: Path) -> Path:
@@ -268,6 +325,8 @@ class TestARefusalSendsNothing:
                 RuntimeError, match=r"snapshot export \(redaction_failed\)"
             ) as raised:
                 run.call()
+        # The gateway names the files and masks its own text.
+        assert "1 file(s) are not text" in str(raised.value)
         assert SECRET not in str(raised.value)
         _nothing_sent(run)
         assert exports_left() == []
