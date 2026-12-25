@@ -101,6 +101,7 @@
         "backup_title": "备份",
         "backup_kind_snapshot": "记忆与工作区",
         "backup_kind_sessions": "会话存档",
+        "backup_app_data": "此备份不包含你的应用数据。如需一并保存，请在这台计算机上运行 <command>{{command}}</command>，并将文件存放到另一台设备上的安全位置。该文件中的密码和密钥不会被移除。",
         "backup_last_run": "上次备份于 {{when}} · {{size}}",
         "backup_left_out_other": "上次会话备份未包含 {{items}} 项内容。",
         "backup_files_left_out_other": "上次备份未包含 {{items}} 项内容，因为无法检查其中是否有密码或密钥：",

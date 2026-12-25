@@ -237,7 +237,7 @@ class TestThePush:
                 origin = f"http://127.0.0.1:{server.port}"
                 monkeypatch.setattr(ctx, "gateway_origin", lambda: origin, raising=False)
                 monkeypatch.setattr(ctx, "app_token", AsyncMock(return_value="tok"), raising=False)
-                return await notify.nightly_off(HELD), server.port or 0
+                return await notify.tell_owner(HELD), server.port or 0
 
         sent, port = asyncio.run(_drive())
         assert sent is True
@@ -247,7 +247,7 @@ class TestThePush:
         assert body["channel"] == notify.CHANNEL
 
     def test_a_context_without_a_token_or_origin_sends_nothing(self):
-        assert asyncio.run(notify.nightly_off(NO_KEY)) is False
+        assert asyncio.run(notify.tell_owner(NO_KEY)) is False
 
     def test_the_manifest_declares_the_channel(self):
         import json

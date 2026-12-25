@@ -101,6 +101,7 @@
         "backup_title": "Backup",
         "backup_kind_snapshot": "Memory & workspace",
         "backup_kind_sessions": "Sessions archive",
+        "backup_app_data": "The data of your apps is not in this backup. To save it too, run <command>{{command}}</command> on this computer and keep the file in a safe place on another device. Passwords and keys are not taken out of that file.",
         "backup_last_run": "Last backed up {{when}} · {{size}}",
         "backup_left_out_one": "{{items}} item was left out of the last sessions backup.",
         "backup_left_out_other": "{{items}} items were left out of the last sessions backup.",

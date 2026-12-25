@@ -101,6 +101,7 @@
         "backup_title": "バックアップ",
         "backup_kind_snapshot": "メモリーとワークスペース",
         "backup_kind_sessions": "セッションアーカイブ",
+        "backup_app_data": "このバックアップにはアプリのデータは含まれていません。アプリのデータも保存するには、このコンピューターで <command>{{command}}</command> を実行し、できたファイルを別のデバイスの安全な場所に保管してください。そのファイルからパスワードやキーは取り除かれません。",
         "backup_last_run": "最終バックアップ {{when}} · {{size}}",
         "backup_left_out_other": "前回のセッションのバックアップでは {{items}} 件の項目が含まれませんでした。",
         "backup_files_left_out_other": "前回のバックアップには {{items}} 件の項目が含まれていません。パスワードやキーの有無を確認できなかったためです：",

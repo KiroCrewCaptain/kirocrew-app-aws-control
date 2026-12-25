@@ -102,6 +102,7 @@
         "backup_title": "Sicherung",
         "backup_kind_snapshot": "Speicher & Arbeitsbereich",
         "backup_kind_sessions": "Sitzungsarchiv",
+        "backup_app_data": "Die Daten Ihrer Apps sind nicht in dieser Sicherung. Um auch sie zu sichern, führen Sie auf diesem Computer <command>{{command}}</command> aus und bewahren Sie die Datei an einem sicheren Ort auf einem anderen Gerät auf. Passwörter und Schlüssel werden aus dieser Datei nicht entfernt.",
         "backup_last_run": "Zuletzt gesichert {{when}} · {{size}}",
         "backup_left_out_one": "{{items}} Element wurde bei der letzten Sitzungssicherung ausgelassen.",
         "backup_left_out_other": "{{items}} Elemente wurden bei der letzten Sitzungssicherung ausgelassen.",

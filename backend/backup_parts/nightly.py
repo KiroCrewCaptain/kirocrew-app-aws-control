@@ -19,6 +19,7 @@ from .identity import KIND_SESSIONS, KIND_SNAPSHOT
 from .ledger import last_runs
 from .state import (
     NIGHTLY_FAILURE_STATE_KEY,
+    NIGHTLY_PICTURES_STATE_KEY,
     NIGHTLY_SKIP_STATE_KEY,
     _account_state,
     _account_view,
@@ -563,6 +564,9 @@ def nightly_enabled_any_account() -> bool:
 SKIP_NO_KEY = "no_working_key"
 SKIP_NOT_APPROVED = "not_approved"
 
+#: Why the owner is told of a nightly that runs: it goes without the chat pictures.
+PICTURES_NOT_APPROVED = "pictures_not_approved"
+
 
 def nightly_waits_for_approval(account: str) -> bool:
     """Whether an enabled nightly of *account* last failed on a permission that waits.
@@ -577,7 +581,7 @@ def nightly_waits_for_approval(account: str) -> bool:
     )
 
 
-def record_nightly_skip(reason: str) -> bool:
+def record_nightly_skip(reason: str, slot: str = NIGHTLY_SKIP_STATE_KEY) -> bool:
     """Record one wake skipped for *reason*, a ``SKIP_*`` token. Never raises.
 
     Returns True when the CALLER should emit a WARNING for this skip, and False
@@ -601,11 +605,14 @@ def record_nightly_skip(reason: str) -> bool:
     unwritable state file must not replace a logged skip with an unhandled error.
     A skip that did not persist leaves the loop logging as it does today, which is
     the safe direction.
+
+    *slot* names the record. :func:`note_pictures_wait` keeps its own in
+    :data:`NIGHTLY_PICTURES_STATE_KEY`, by the same rules, where a wake is a run.
     """
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds")
 
     def mutate(state: dict[str, Any]) -> bool:
-        previous = state.get(NIGHTLY_SKIP_STATE_KEY)
+        previous = state.get(slot)
         prev_streak = 0
         since = now_iso
         notified = False
@@ -629,7 +636,7 @@ def record_nightly_skip(reason: str) -> bool:
                     pass
                 else:
                     since = carried
-        state[NIGHTLY_SKIP_STATE_KEY] = {
+        state[slot] = {
             "consecutive": prev_streak + 1,
             "since": since,
             "at": now_iso,
@@ -652,14 +659,16 @@ def record_nightly_skip(reason: str) -> bool:
         return True
 
 
-def nightly_skip_to_tell(now: Optional[dt.datetime] = None) -> bool:
+def nightly_skip_to_tell(
+    now: Optional[dt.datetime] = None, slot: str = NIGHTLY_SKIP_STATE_KEY
+) -> bool:
     """Whether the owner has yet to be told of the standing skip, and it is time to.
 
     A permission that waits stops every wake until the owner acts, so it is told at once.
     A key that does not work is told once it has stopped the nightly for a whole window:
     one that expires overnight and is renewed in the morning costs no backup.
     """
-    record = nightly_skip()
+    record = nightly_skip(slot)
     if record is None or record.get("notified") is True:
         return False
     if record.get("reason") != SKIP_NO_KEY:
@@ -672,7 +681,7 @@ def nightly_skip_to_tell(now: Optional[dt.datetime] = None) -> bool:
     return elapsed >= NIGHTLY_WINDOW_SECS
 
 
-def mark_nightly_skip_notified() -> None:
+def mark_nightly_skip_notified(slot: str = NIGHTLY_SKIP_STATE_KEY) -> None:
     """Record that the owner was told of the standing skip. Never raises.
 
     Written after the note was accepted, not before, so a note that did not get through
@@ -680,7 +689,7 @@ def mark_nightly_skip_notified() -> None:
     """
 
     def mutate(state: dict[str, Any]) -> None:
-        record = state.get(NIGHTLY_SKIP_STATE_KEY)
+        record = state.get(slot)
         if isinstance(record, dict):
             record["notified"] = True
 
@@ -694,7 +703,7 @@ def mark_nightly_skip_notified() -> None:
         )
 
 
-def clear_nightly_skip() -> None:
+def clear_nightly_skip(slot: str = NIGHTLY_SKIP_STATE_KEY) -> None:
     """Drop the install-global skip record. Never raises.
 
     Called on every wake nothing holds back, so the streak and its ``since`` do not
@@ -706,9 +715,9 @@ def clear_nightly_skip() -> None:
     """
 
     def mutate(state: dict[str, Any]) -> None:
-        state.pop(NIGHTLY_SKIP_STATE_KEY, None)
+        state.pop(slot, None)
 
-    if NIGHTLY_SKIP_STATE_KEY not in read_state():
+    if slot not in read_state():
         # The healthy path calls this on every wake. An unlocked display read
         # answers the usual "no record" case, so that wake takes no lock and does
         # not rewrite the state file; a record written after this read is cleared
@@ -724,7 +733,7 @@ def clear_nightly_skip() -> None:
         )
 
 
-def nightly_skip() -> Optional[dict[str, Any]]:
+def nightly_skip(slot: str = NIGHTLY_SKIP_STATE_KEY) -> Optional[dict[str, Any]]:
     """The install-global skip record, or ``None``.
 
     ``{"consecutive": int, "since": iso8601, "at": iso8601, "reason": str}``, plus
@@ -740,10 +749,28 @@ def nightly_skip() -> Optional[dict[str, Any]]:
     state dict. A non-dict value reads as absent.
     """
     with _run_lock:
-        record = read_state().get(NIGHTLY_SKIP_STATE_KEY)
+        record = read_state().get(slot)
         if not isinstance(record, dict):
             return None
         return dict(record)
+
+
+def note_pictures_wait(*, held: bool, missed: bool) -> None:
+    """Keep the record that the nightly goes without the chat pictures. Never raises.
+
+    *held* is whether the pictures' permission waits for the owner, *missed* whether this
+    was a nightly run that left a chat's picture out for that. A miss stands until a run
+    of any caller is given the pictures, so the owner is told once per wait, and again
+    after an approval that is later withdrawn. A held run that missed no picture changes
+    nothing. It runs beside a finished backup, which no fault here may fail.
+    """
+    try:
+        if missed:
+            record_nightly_skip(PICTURES_NOT_APPROVED, NIGHTLY_PICTURES_STATE_KEY)
+        elif not held:
+            clear_nightly_skip(NIGHTLY_PICTURES_STATE_KEY)
+    except Exception:  # noqa: BLE001 - the backup is done; only the note is lost
+        logger.warning("aws-control nightly: the pictures note was not recorded", exc_info=True)
 
 
 def due_for_nightly(account: str, now: Optional[dt.datetime] = None) -> bool:

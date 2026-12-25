@@ -101,6 +101,7 @@
         "backup_title": "Yedekleme",
         "backup_kind_snapshot": "Bellek ve çalışma alanı",
         "backup_kind_sessions": "Oturum arşivi",
+        "backup_app_data": "Uygulamalarınızın verileri bu yedekte yok. Onları da kaydetmek için bu bilgisayarda <command>{{command}}</command> komutunu çalıştırın ve dosyayı başka bir cihazda güvenli bir yerde saklayın. Parolalar ve anahtarlar o dosyadan çıkarılmaz.",
         "backup_last_run": "Son yedekleme: {{when}} · {{size}}",
         "backup_left_out_one": "{{items}} öğe son oturum yedeğine alınmadı.",
         "backup_left_out_other": "{{items}} öğe son oturum yedeğine alınmadı.",

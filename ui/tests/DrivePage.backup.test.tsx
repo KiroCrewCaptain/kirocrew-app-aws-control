@@ -242,6 +242,22 @@ describe('DrivePage sections: backup, access, CLI drawer', () => {
     expect(within(line).queryAllByRole('listitem')).toEqual([])
   })
 
+  it.each([
+    ['en', 'The data of your apps is not in this backup. To save it too, run kirocrew snapshot on this computer and keep the file in a safe place on another device. Passwords and keys are not taken out of that file.'],
+    ['tr', 'Uygulamalarınızın verileri bu yedekte yok. Onları da kaydetmek için bu bilgisayarda kirocrew snapshot komutunu çalıştırın ve dosyayı başka bir cihazda güvenli bir yerde saklayın. Parolalar ve anahtarlar o dosyadan çıkarılmaz.'],
+  ])('says on the Memory & workspace row alone that app data is not in the backup (%s)', async (locale, text) => {
+    setStubLocale(locale)
+    vi.mocked(awsControlApi.backup).mockResolvedValue(emptyBackup)
+
+    await renderDrive('backup')
+
+    const line = await screen.findByTestId('backup-app-data')
+    expect(line.textContent).toBe(text)
+    expect(line.querySelector('code')?.textContent).toBe('kirocrew snapshot')
+    expect(line).not.toHaveClass('text-warn')
+    expect(screen.getByTestId('backup-row-snapshot')).toContainElement(line)
+  })
+
   it('says what the last snapshot goes without in Turkish', async () => {
     setStubLocale('tr')
     vi.mocked(awsControlApi.backup).mockResolvedValue({

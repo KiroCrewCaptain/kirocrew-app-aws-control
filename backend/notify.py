@@ -1,4 +1,4 @@
-"""One note in the owner's notifications when the nightly backup stops running.
+"""One note in the owner's notifications when the nightly backup stops or holds less.
 
 The note goes to the gateway's own producer endpoint, ``POST /api/notifications/push``,
 with this app's token (``ctx.app_token()``, App Kit level 5) as the session cookie, on
@@ -26,7 +26,7 @@ PUSH_PATH = "/api/notifications/push"
 CHANNEL = "backup"
 _CALL_TIMEOUT_SECS = 15.0
 
-#: skip reason -> (the note's title, its text, the dashboard page it opens).
+#: reason -> (the note's title, its text, the dashboard page it opens).
 _NOTES: dict[str, tuple[str, str, str]] = {
     backup_mod.SKIP_NOT_APPROVED: (
         "Nightly backup needs your approval",
@@ -40,11 +40,18 @@ _NOTES: dict[str, tuple[str, str, str]] = {
         "The nightly backup stays off until you reconnect it in AWS Control.",
         f"/apps/{_host.APP_NAME}",
     ),
+    backup_mod.PICTURES_NOT_APPROVED: (
+        "Chat pictures are not in the nightly backup",
+        "The last nightly backup went without the pictures shared in your chats, because "
+        "AWS Control is not allowed to copy them yet. The rest of the backup was made as "
+        "usual. You can allow the pictures on the app's page.",
+        f"/apps/detail/{_host.APP_NAME}",
+    ),
 }
 
 
-async def nightly_off(reason: str) -> bool:
-    """Tell the owner the nightly backup is off for *reason*. Never raises.
+async def tell_owner(reason: str) -> bool:
+    """Tell the owner what holds the nightly backup, or part of it, back. Never raises.
 
     True only when the gateway accepted the note, so the caller marks the streak as told
     only then and a note that did not get through is tried again on the next wake.
@@ -55,7 +62,12 @@ async def nightly_off(reason: str) -> bool:
         "title": title,
         "body": body,
         "url": url,
-        "group_key": "nightly-backup-off",
+        # The pictures note stands beside a note that the nightly is off, never over it.
+        "group_key": (
+            "nightly-backup-pictures"
+            if reason == backup_mod.PICTURES_NOT_APPROVED
+            else "nightly-backup-off"
+        ),
     }
     try:
         return await _push(note)

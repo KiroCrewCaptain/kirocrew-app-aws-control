@@ -140,13 +140,16 @@ costs**.
    artifacts into the drive; an artifact that contains a password or key is refused.
    The **⋯** menu on a card removes the cloud copy.
 4. **Backup**: choose **Back up now** for a **Memory & workspace** snapshot of Kiro
-   Crew in the drive, or turn on the daily one. The **Sessions archive** (your
-   conversations, with passwords and keys taken out, as in the snapshot) is a
-   separate switch that stays off until you turn it on. Pictures you shared in a chat
+   Crew in the drive, or turn on the daily one. The data of your apps is not in it: to
+   save that too, run `kirocrew snapshot` on this computer and keep the file in a safe
+   place on another device. Passwords and keys are not taken out of that file. The
+   **Sessions archive** (your conversations, with passwords and keys taken out, as in the
+   snapshot) is a separate switch that stays off until you turn it on. Pictures you shared in a chat
    go in it once you allow them for this app: a photo or screenshot as it is, and a
    picture saved as text, such as an SVG, with passwords and keys taken out. Until
    then they are left out and counted, and the newest older archive that still has
-   them is never cleaned up. **Restore** downloads a backup to a staging
+   them is never cleaned up; when a nightly backup first goes without them, you get one
+   notification. **Restore** downloads a backup to a staging
    folder on this computer and shows where; your current data is never replaced.
 5. **Share links**: see every live link. **Remove from list** only forgets it here;
    the link keeps working until it expires.
