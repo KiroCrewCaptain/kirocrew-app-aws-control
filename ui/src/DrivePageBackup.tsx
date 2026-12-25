@@ -128,7 +128,7 @@ function runLeftOut(kind: BackupKind, run: BackupRun | undefined): number {
   return typeof count === 'number' && Number.isInteger(count) && count > 0 ? count : 0
 }
 
-/* The files the last snapshot run left out, or null for none to report. Only a
+/* The files and folders the last snapshot run left out, or null for none to report. Only a
    positive whole number counts, as above; a name that is not text is dropped. */
 function runFilesLeftOut(run: BackupRun | undefined): { count: number; names: string[] } | null {
   const said = run?.files_left_out
@@ -137,10 +137,10 @@ function runFilesLeftOut(run: BackupRun | undefined): { count: number; names: st
   return { count: said.count, names }
 }
 
-/** File names shown before the reader asks for all of them. */
+/** Names shown before the reader asks for all of them. */
 const LEFT_OUT_NAMES_CAP = 5
 
-/** Which files the last snapshot goes without: how many, then their paths as plain text. */
+/** Which files and folders the last snapshot goes without: how many, then their paths as plain text. */
 function FilesLeftOut({ count, names }: { count: number; names: string[] }) {
   const [all, setAll] = useState(false)
   const shown = all ? names : names.slice(0, LEFT_OUT_NAMES_CAP)

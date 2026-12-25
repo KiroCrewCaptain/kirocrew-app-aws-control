@@ -12,7 +12,7 @@ import {
 } from '../src/host/dropdown'
 import { isViewString, useAppViewState, type ViewStateDecl } from '../src/host/viewState'
 import { resolveAppQueryKey } from '../src/host/appQuery'
-import { t } from '../src/host/i18n'
+import { CATALOGS, t } from '../src/host/i18n'
 import { setStubLocale } from './stubs/app-sdk'
 
 afterEach(() => {
@@ -159,5 +159,32 @@ describe('the app\'s own strings', () => {
     expect(t('apps.awsControl.manifest.display_name')).toBe('AWS Control')
     setStubLocale('xx')
     expect(t('components.awsConsentGate.retry')).not.toBe('components.awsConsentGate.retry')
+  })
+
+  it('are complete in every bundled language, with the same placeholders', () => {
+    const PLURAL = /_(zero|one|few|many|other)$/
+    const texts = (node: object, prefix = ''): [string, string][] =>
+      Object.entries(node).flatMap(([key, value]) =>
+        typeof value === 'string' ? [[prefix + key, value] as [string, string]] : texts(value, `${prefix}${key}.`),
+      )
+    // One entry per text, its plural forms together: which forms exist is the language's own.
+    const shape = (catalog: object) => {
+      const out: Record<string, string[]> = {}
+      for (const [key, text] of texts(catalog)) {
+        out[key.replace(PLURAL, '')] = [...new Set(text.match(/\{\{\w+\}\}|<\/?\w+>/g) ?? [])].sort()
+      }
+      return out
+    }
+    const english = texts(CATALOGS.en).map(([key]) => key)
+    const plurals = english
+      .filter(key => key.endsWith('_one') && english.includes(key.replace(/one$/, 'other')))
+      .map(key => key.replace(/one$/, ''))
+    for (const [locale, catalog] of Object.entries(CATALOGS)) {
+      expect(shape(catalog), locale).toEqual(shape(CATALOGS.en))
+      const forms = new Intl.PluralRules(locale).resolvedOptions().pluralCategories
+      const keys = texts(catalog).map(([key]) => key)
+      const wanted = plurals.flatMap(base => forms.map(form => base + form))
+      expect(wanted.filter(key => !keys.includes(key)), locale).toEqual([])
+    }
   })
 })

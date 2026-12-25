@@ -207,7 +207,7 @@ describe('DrivePage sections: backup, access, CLI drawer', () => {
     expect(screen.queryByTestId('backup-left-out-snapshot')).toBeNull()
   })
 
-  it('names the files the last snapshot goes without, five first and the rest on demand', async () => {
+  it('names the items the last snapshot goes without, five first and the rest on demand', async () => {
     const names = ['a <b>.png', ...[2, 3, 4, 5, 6, 7].map(n => `workspace/${n}.png`)]
     vi.mocked(awsControlApi.backup).mockResolvedValue({
       ...emptyBackup,
@@ -219,16 +219,16 @@ describe('DrivePage sections: backup, access, CLI drawer', () => {
     await renderDrive('backup')
 
     const line = await screen.findByTestId('backup-files-left-out')
-    expect(line).toHaveTextContent('9 files are not in the last backup, because they could not be checked for passwords and keys:')
+    expect(line).toHaveTextContent('9 items are not in the last backup, because they could not be checked for passwords and keys:')
     expect(within(line).getAllByRole('listitem').map(li => li.textContent)).toEqual(names.slice(0, 5))
-    expect(within(line).getByTestId('backup-files-left-out-unnamed').textContent).toBe('2 files cannot be named here.')
+    expect(within(line).getByTestId('backup-files-left-out-unnamed').textContent).toBe('2 items cannot be named here.')
 
     fireEvent.click(within(line).getByRole('button', { name: 'Show all 7 names' }))
     expect(within(line).getAllByRole('listitem').map(li => li.textContent)).toEqual(names)
     expect(within(line).queryByRole('button')).toBeNull()
   })
 
-  it('keeps the number when no name of a left out file can be shown', async () => {
+  it('keeps the number when no name of a left out item can be shown', async () => {
     vi.mocked(awsControlApi.backup).mockResolvedValue({
       ...emptyBackup,
       runs: { snapshot: { key: 'snap-1', bytes: 1024, at: '2026-08-24T00:00:00Z', files_left_out: { count: 1, names: [] } } },
@@ -237,9 +237,23 @@ describe('DrivePage sections: backup, access, CLI drawer', () => {
     await renderDrive('backup')
 
     const line = await screen.findByTestId('backup-files-left-out')
-    expect(line).toHaveTextContent('1 file is not in the last backup')
-    expect(line).toHaveTextContent('1 file cannot be named here.')
+    expect(line).toHaveTextContent('1 item is not in the last backup')
+    expect(line).toHaveTextContent('1 item cannot be named here.')
     expect(within(line).queryAllByRole('listitem')).toEqual([])
+  })
+
+  it('says what the last snapshot goes without in Turkish', async () => {
+    setStubLocale('tr')
+    vi.mocked(awsControlApi.backup).mockResolvedValue({
+      ...emptyBackup,
+      runs: { snapshot: { key: 'snap-1', bytes: 1024, at: '2026-08-24T00:00:00Z', files_left_out: { count: 2, names: ['workspace/closed'] } } },
+    })
+
+    await renderDrive('backup')
+
+    const line = await screen.findByTestId('backup-files-left-out')
+    expect(line).toHaveTextContent('2 öğe son yedekte yok, çünkü parola veya anahtar içerip içermediği denetlenemedi:')
+    expect(line).toHaveTextContent('1 öğenin adı burada gösterilemiyor.')
   })
 
   it('says the chat pictures were left out for want of permission, and where to give it', async () => {
