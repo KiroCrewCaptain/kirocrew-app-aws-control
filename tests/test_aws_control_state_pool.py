@@ -229,8 +229,12 @@ def _a_skip_the_owner_is_told_of() -> list[Any]:
     return [
         *_no_working_key(True),
         mock.patch.object(backup_mod, "record_nightly_skip", return_value=True),
-        mock.patch.object(backup_mod, "nightly_skip", return_value={"consecutive": 1}),
-        mock.patch.object(hooks.notify, "nightly_off", AsyncMock(return_value=True)),
+        mock.patch.object(
+            backup_mod,
+            "nightly_skip",
+            side_effect={backup_mod.NIGHTLY_SKIP_STATE_KEY: {"consecutive": 1}}.get,
+        ),
+        mock.patch.object(hooks.notify, "tell_owner", AsyncMock(return_value=True)),
     ]
 
 
@@ -453,11 +457,12 @@ def test_only_the_routes_and_the_nightly_loop_use_the_state_pool() -> None:
     ]
 
 
-#: The nine state writes, by file and the callee each hands to ``run_state_write``.
+#: The ten state writes, by file and the callee each hands to ``run_state_write``.
 _POOLED = sorted(
     [
         ("backend/hooks.py", "_nightly_setup_failure"),
         ("backend/hooks.py", "backup_mod.clear_nightly_skip"),
+        ("backend/hooks.py", "backup_mod.mark_nightly_skip_notified"),
         ("backend/hooks.py", "backup_mod.mark_nightly_skip_notified"),
         ("backend/hooks.py", "backup_mod.record_nightly_skip"),
         ("backend/routes_parts/backups.py", "backup_mod.set_install_label"),

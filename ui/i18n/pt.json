@@ -103,6 +103,7 @@
         "backup_title": "Backup",
         "backup_kind_snapshot": "Memória e espaço de trabalho",
         "backup_kind_sessions": "Arquivo de sessões",
+        "backup_app_data": "Os dados dos seus apps não estão neste backup. Para salvá-los também, execute <command>{{command}}</command> neste computador e guarde o arquivo em um lugar seguro em outro dispositivo. As senhas e as chaves não são removidas desse arquivo.",
         "backup_last_run": "Último backup {{when}} · {{size}}",
         "backup_left_out_one": "{{items}} item ficou de fora do último backup de sessões.",
         "backup_left_out_other": "{{items}} itens ficaram de fora do último backup de sessões.",

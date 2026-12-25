@@ -103,6 +103,7 @@
         "backup_title": "Backup",
         "backup_kind_snapshot": "Memoria e area di lavoro",
         "backup_kind_sessions": "Archivio delle sessioni",
+        "backup_app_data": "I dati delle tue app non sono in questo backup. Per salvare anche quelli, esegui <command>{{command}}</command> su questo computer e conserva il file in un luogo sicuro su un altro dispositivo. Le password e le chiavi non vengono rimosse da quel file.",
         "backup_last_run": "Ultimo backup {{when}} · {{size}}",
         "backup_left_out_one": "{{items}} elemento è stato escluso dall’ultimo backup delle sessioni.",
         "backup_left_out_other": "{{items}} elementi sono stati esclusi dall’ultimo backup delle sessioni.",

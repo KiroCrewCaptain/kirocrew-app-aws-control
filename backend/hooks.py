@@ -128,9 +128,19 @@ async def _run_once(sdk: Any) -> None:
     recorded, and the owner is told once per streak. Only when something is actually
     scheduled: an install that never enabled a nightly stays silent. The record is
     dropped on the first wake nothing holds back, so the next streak tells them again.
+    A nightly that ran without the chat pictures is told the same way, on the next wake.
     """
     with _host.consent_scope():
         reason = await _wake(sdk)
+    await _tell_nightly_off(reason)
+    slot = backup_mod.NIGHTLY_PICTURES_STATE_KEY
+    if await asyncio.to_thread(backup_mod.nightly_skip_to_tell, None, slot):
+        if await notify.tell_owner(backup_mod.PICTURES_NOT_APPROVED):
+            await run_state_write(backup_mod.mark_nightly_skip_notified, slot)
+
+
+async def _tell_nightly_off(reason: str | None) -> None:
+    """Record what :func:`_wake` answered, and tell the owner once per streak."""
     if reason == _UNDECIDED:
         # A key resolved, so a "no working key" streak is over. Whether a permission still
         # waits was not asked, so a record of that, and that the owner was told, stands.
@@ -151,7 +161,7 @@ async def _run_once(sdk: Any) -> None:
     # so every wake would send one.
     if not await asyncio.to_thread(backup_mod.nightly_skip_to_tell):
         return
-    if await notify.nightly_off(reason):
+    if await notify.tell_owner(reason):
         await run_state_write(backup_mod.mark_nightly_skip_notified)
 
 

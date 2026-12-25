@@ -114,6 +114,7 @@ from typing import Any
 from . import accounts as accounts_mod
 from . import storage
 from .backup_parts.archive_inputs import (
+    _chats_name_pictures,
     _files_left_out,
     _gateway_export,
     _sessions_carried,
@@ -138,7 +139,11 @@ from .backup_parts.layer_b import (
     sessions_layer_b_enabled,
 )
 from .backup_parts.ledger import _record_run, _record_skip
-from .backup_parts.nightly import nightly_run_witness, record_nightly_failure
+from .backup_parts.nightly import (
+    nightly_run_witness,
+    note_pictures_wait,
+    record_nightly_failure,
+)
 from .backup_parts.retention import _audit_retention, _prune_remote_archives, _record_last_sweep
 from .backup_parts.state import (
     _PUSH_TIMEOUT_SECS,
@@ -531,6 +536,14 @@ def run_sessions_backup(
                         else ""
                     ),
                 )
+            # The owner is told once when a NIGHTLY goes without a chat's pictures; a run
+            # started by hand is watched, and the page says it there.
+            pictures_missed = (
+                pictures_held
+                and carried.left_out > 0
+                and caller == CALLER_SCHEDULED
+                and _chats_name_pictures(archive_fd)
+            )
             # The descriptor was taken on the archive this run staged and every later
             # step reads it, so the size, the tree digest, the body digest and the
             # uploaded bytes all describe one object reached without re-resolving the
@@ -565,6 +578,7 @@ def run_sessions_backup(
                     # As on the snapshot path, the label follows a push, so a local rename
                     # reaches the drive on the next real upload rather than on this skip.
                     # The retention sweep also stays on the path that pushed a new archive.
+                    note_pictures_wait(held=pictures_held, missed=pictures_missed)
                     return record
                 logger.info(
                     "aws-control: sessions backup for %s could not record its skip because "
@@ -736,6 +750,7 @@ def run_sessions_backup(
                 # still carried and a restore still needs it.
                 conversations_retained=carried.conversation_members > 0,
             )
+            note_pictures_wait(held=pictures_held, missed=pictures_missed)
             # After the archive and after the ledger write, and with its own
             # authorization: a caption must never delay or endanger the payload.
             _publish_label(account, profile, region, bucket, identity, caller=caller)
@@ -1286,12 +1301,15 @@ if _typing.TYPE_CHECKING:
         _CLI_ROOT,
         _CONVERSATIONS_ROOT,
         _COPY_CHUNK,
+        _CREW_ROOT,
         _EXPORT_NAME_RE,
         _EXPORTS_DIR,
         _MAX_LEFT_OUT_NAME,
         _MAX_LEFT_OUT_NAMES,
+        _MAX_NAME_BYTES,
         _MAX_REFUSAL_WORDS,
         _PICTURES_HELD,
+        _PICTURES_MARK,
         _REASON_RE,
         _REDACTION_FAILED,
         _REFUSAL_TEXT,
@@ -1300,6 +1318,7 @@ if _typing.TYPE_CHECKING:
         _copy_fd,
         _export_fields,
         _export_name,
+        _is_persistent,
         _open_pinned_archive_fd,
         _refusal_code,
         _refusal_words,
@@ -1391,6 +1410,7 @@ if _typing.TYPE_CHECKING:
         FAILURE_ERROR_MAX_CHARS,
         NIGHTLY_RETRY_BACKOFF_SECS,
         NIGHTLY_WINDOW_SECS,
+        PICTURES_NOT_APPROVED,
         SKIP_NO_KEY,
         SKIP_NOT_APPROVED,
         Callable,
@@ -1460,6 +1480,7 @@ if _typing.TYPE_CHECKING:
         MAX_RECORDED_VERSIONS,
         MAX_REMEMBERED_UPLOADS,
         NIGHTLY_FAILURE_STATE_KEY,
+        NIGHTLY_PICTURES_STATE_KEY,
         NIGHTLY_SKIP_STATE_KEY,
         SESSIONS_CONVERSATIONS_RETAINED_KEY,
         STATE_DIR_LEAF,

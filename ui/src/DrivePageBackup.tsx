@@ -18,6 +18,7 @@ import {
   Btn, Badge, Toggle, Input, ContentSkeleton, Card, PanelSectionHeader,
 } from './host/ui'
 import { i18nT } from './host/i18n'
+import { Trans } from './host/Trans'
 import { fmtBytes, fmtNumber, fmtRelative } from './host/format'
 import { awsControlApi } from './api'
 import type { BackupKind, BackupRun, BackupJobState, BackupArchive, RemoteBackup } from './types'
@@ -340,6 +341,16 @@ function BackupRow({
         )}
         {startError && waitsForApproval(code) && (
           <div className="text-[12px]"><ReviewPermissionsLink /></div>
+        )}
+        {kind === 'snapshot' && (
+          // The gateway keeps every app's data out of a copy it hands to one app.
+          <div className="text-[12px] text-muted" data-testid="backup-app-data">
+            <Trans
+              i18nKey="apps.awsControl.console.backup_app_data"
+              values={{ command: 'kirocrew snapshot' }}
+              components={{ command: <code className="text-[11px] text-text" /> }}
+            />
+          </div>
         )}
         {kind === 'sessions' && (
           // The archive takes BOTH halves of a session, and the CLI

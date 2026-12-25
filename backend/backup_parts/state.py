@@ -641,6 +641,13 @@ NIGHTLY_FAILURE_STATE_KEY = "nightly_failures"
 NIGHTLY_SKIP_STATE_KEY = "nightly_no_key_skip"
 
 
+#: The same kind of record for a nightly that RUNS but goes without the chat pictures,
+#: because their permission waits for the owner. A record of its own, since the two stand
+#: and end apart: the nightly goes on, so every wake drops the one above. Written by the
+#: run, and cleared by the first run the gateway gives the pictures to.
+NIGHTLY_PICTURES_STATE_KEY = "nightly_pictures_held"
+
+
 #: Runs whose archive reached the bucket but whose state write did not land,
 #: held for the life of THIS process. :func:`last_runs` merges them in, and that
 #: is the whole point: it is what stops :func:`due_for_nightly` re-firing the

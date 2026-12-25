@@ -7,7 +7,8 @@ stages that copy where the gateway's AWS CLI may read an upload body, then prove
 staged file holds the bytes the gateway wrote, through the descriptor
 :func:`_open_pinned_archive_fd` opens on it. That descriptor is also the proof the staged
 archive is a singly-named regular file of this process's own. :func:`_sessions_carried`
-reads what the staged sessions archive holds, for its run record.
+reads what the staged sessions archive holds, for its run record, and
+:func:`_chats_name_pictures` whether a chat in it has a stored picture.
 """
 
 from __future__ import annotations
@@ -87,6 +88,7 @@ _MAX_LEFT_OUT_NAME = 512
 
 #: The sessions archive's roots: the gateway's transcripts, kiro-cli's own session files,
 #: and the conversation tables. Only the first is carried without the Layer B permission.
+_CREW_ROOT = "crew"
 _CLI_ROOT = "cli"
 _CONVERSATIONS_ROOT = "conversations"
 
@@ -431,3 +433,55 @@ def _sessions_carried(answer: Any, fd: int) -> _SessionsCarried:
     return _SessionsCarried(
         roots.get(_CLI_ROOT, 0), roots.get(_CONVERSATIONS_ROOT, 0), skipped, left_out
     )
+
+
+#: What follows a chat's own name in the path of each picture stored for it.
+_PICTURES_MARK = b".attachments/"
+#: The longest file name, so no more than this before the mark can be the chat's name.
+_MAX_NAME_BYTES = 255
+
+
+def _chats_name_pictures(fd: int) -> bool:
+    """Whether a chat in the staged sessions archive behind *fd* names a stored picture.
+
+    The gateway's answer counts everything it left out as one number (``leftOut``), so it
+    does not say that a picture was among it. The transcripts do: the message that shows a
+    stored picture names its file, ``<chat>.attachments/<file>``. Only a chat the gateway
+    would send pictures of counts, so an incognito or a temporary one does not. False when
+    the archive cannot be read: this decides a note to the owner, never the backup.
+    """
+    chats: set[bytes] = set()
+    named: set[bytes] = set()
+    try:
+        with io.BufferedReader(_OffsetReader(fd)) as raw:
+            with tarfile.open(fileobj=raw, mode="r:gz") as tar:
+                for member in tar:
+                    folder, _, name = member.name.rpartition("/")
+                    if folder.partition("/")[0] != _CREW_ROOT or not name.endswith(".jsonl"):
+                        continue
+                    lines = tar.extractfile(member)
+                    if lines is None:
+                        continue
+                    for number, line in enumerate(lines):
+                        if number == 0 and folder == _CREW_ROOT and _is_persistent(line):
+                            chats.add(name.removesuffix(".jsonl").encode("utf-8"))
+                        at = line.find(_PICTURES_MARK)
+                        while at != -1:
+                            before = line[max(0, at - _MAX_NAME_BYTES - 1) : at]
+                            named.add(before.rpartition(b"/")[2])
+                            at = line.find(_PICTURES_MARK, at + 1)
+    except Exception:  # noqa: BLE001 - a zlib error among them; no fault here fails the run
+        return False
+    return not chats.isdisjoint(named)
+
+
+def _is_persistent(header: bytes) -> bool:
+    """Whether a transcript's first line is that of a chat the gateway sends pictures of."""
+    try:
+        meta = json.loads(header)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(meta, dict) or meta.get("_type") != "metadata":
+        return False
+    mode = meta.get("memory_mode", "persistent")
+    return isinstance(mode, str) and mode.strip().lower() == "persistent"

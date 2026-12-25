@@ -103,6 +103,7 @@
         "backup_title": "Copia de seguridad",
         "backup_kind_snapshot": "Memoria y espacio de trabajo",
         "backup_kind_sessions": "Archivo de sesiones",
+        "backup_app_data": "Los datos de tus apps no están en esta copia. Para guardarlos también, ejecuta <command>{{command}}</command> en este equipo y conserva el archivo en un lugar seguro de otro dispositivo. De ese archivo no se quitan las contraseñas ni las claves.",
         "backup_last_run": "Última copia {{when}} · {{size}}",
         "backup_left_out_one": "Se dejó fuera {{items}} elemento de la última copia de las sesiones.",
         "backup_left_out_other": "Se dejaron fuera {{items}} elementos de la última copia de las sesiones.",
