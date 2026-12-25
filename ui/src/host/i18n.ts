@@ -31,6 +31,7 @@ import ja from '../../i18n/ja.json'
 import ko from '../../i18n/ko.json'
 import pt from '../../i18n/pt.json'
 import ru from '../../i18n/ru.json'
+import tr from '../../i18n/tr.json'
 import zhCN from '../../i18n/zh-CN.json'
 
 interface Catalog {
@@ -49,6 +50,7 @@ export const CATALOGS: Readonly<Record<string, Catalog>> = {
   ko,
   pt,
   ru,
+  tr,
   'zh-CN': zhCN,
 }
 

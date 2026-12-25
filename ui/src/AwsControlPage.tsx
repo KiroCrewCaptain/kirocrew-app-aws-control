@@ -749,7 +749,7 @@ function AccountsPane({ accountsQ, selected, onUse, openAddAccounts = false }: {
   // paragraph that refuses. There the subtitle is DROPPED rather than replaced:
   // `empty_title` already says nothing is here, the disclosure carries the WSL
   // constraint once, and a replacement subtitle would only restate the title in
-  // 12 catalogs. Undefined (still loading) reads as "can", so the ordinary
+  // every catalog. Undefined (still loading) reads as "can", so the ordinary
   // platform never waits on this to render its own copy.
   const canAddHere = useAvailableProfilesQuery().data?.supported !== false
 

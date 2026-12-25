@@ -1,6 +1,6 @@
 {
   "name": "aws-control",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "displayName": "AWS Control",
   "description": "Your cloud accounts, in plain language. See every AWS account Kiro Crew can use with a health light per account and matched reconnect guidance, plus an S3-backed cloud drive — files, a cloud artifact library, and backups — with time-boxed share links. Nothing is public unless you say so, and every paid service asks for your confirmation before it can bill you.",
   "author": "kirocrew",
@@ -226,6 +226,18 @@
         "Ваша облачная библиотека артефактов, файлы и резервные копии — всё в одном принадлежащем вам бакете",
         "Ссылки для доступа всегда имеют срок действия — ничто не становится публичным без вашего согласия",
         "Каждая платная услуга подтверждается для аккаунта перед первым использованием, и каждое изменение фиксируется"
+      ]
+    },
+    "tr": {
+      "displayName": "AWS Control",
+      "description": "Bulut hesaplarınız, sade bir dille. Kiro Crew'un kullanabildiği her AWS hesabını, hesap başına bir sağlık ışığı ve duruma uygun yeniden bağlanma yönergeleriyle görün; ayrıca S3 tabanlı bir bulut sürücüsü — dosyalar, bulut yapıt kitaplığı ve yedekler — ve süreli paylaşım bağlantıları elinizin altında. Siz istemedikçe hiçbir şey herkese açık olmaz ve her ücretli hizmet, sizi faturalandırmadan önce onayınızı ister.",
+      "pageLabel": "AWS Control",
+      "highlights": [
+        "Hesap başına bir sağlık ışığı; her biri profilin kimlik doğrulama yöntemine uygun yeniden bağlanma yönergeleriyle",
+        "Yalnızca siz onayladıktan sonra oluşturulan özel, şifrelenmiş ve sürümlenen depolama",
+        "Bulut yapıt kitaplığınız, dosyalarınız ve yedekleriniz sahibi olduğunuz tek bir bucket'ta durur",
+        "Paylaşım bağlantılarının süresi her zaman dolar — siz istemedikçe hiçbir şey herkese açık olmaz",
+        "Her ücretli hizmet ilk kullanımından önce hesap başına onaylanır ve her değişiklik kayda geçer"
       ]
     },
     "zh-CN": {
