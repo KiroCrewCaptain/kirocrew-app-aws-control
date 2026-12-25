@@ -114,10 +114,12 @@ from typing import Any
 from . import accounts as accounts_mod
 from . import storage
 from .backup_parts.archive_inputs import (
+    _files_left_out,
     _gateway_export,
     _sessions_carried,
     _sessions_export,
     _take_export,
+    _tree_with_left_out,
 )
 from .backup_parts.catalog import other_install_ids
 from .backup_parts.fingerprints import _body_fingerprint, _tree_fingerprint
@@ -295,12 +297,17 @@ def run_snapshot_backup(
             # decision that can end the run has to be taken on this side of it; and a
             # run that is about to send nothing has no upload to authorize in the
             # first place.
-            tree = _tree_fingerprint(payload, volatile_root=True, fd=payload_fd)
+            files_left_out = _files_left_out(answer)
+            tree = _tree_with_left_out(
+                _tree_fingerprint(payload, volatile_root=True, fd=payload_fd), files_left_out
+            )
             baseline = _unchanged_baseline(
                 account, KIND_SNAPSHOT, tree, profile, region, bucket, caller=caller
             )
             if baseline is not None:
-                record = _record_skip(account, KIND_SNAPSHOT, baseline, tree)
+                record = _record_skip(
+                    account, KIND_SNAPSHOT, baseline, tree, files_left_out=files_left_out
+                )
                 if record is not None:
                     logger.info(
                         "aws-control: snapshot backup for %s found the tree unchanged since "
@@ -360,6 +367,7 @@ def run_snapshot_backup(
                 _body_fingerprint(fd=payload_fd),
                 version,
                 tree=tree,
+                files_left_out=files_left_out,
             )
         finally:
             os.close(payload_fd)
@@ -1280,8 +1288,12 @@ if _typing.TYPE_CHECKING:
         _COPY_CHUNK,
         _EXPORT_NAME_RE,
         _EXPORTS_DIR,
+        _MAX_LEFT_OUT_NAME,
+        _MAX_LEFT_OUT_NAMES,
+        _MAX_REFUSAL_WORDS,
         _PICTURES_HELD,
         _REASON_RE,
+        _REDACTION_FAILED,
         _REFUSAL_TEXT,
         _SHA256_RE,
         NamedTuple,
@@ -1290,6 +1302,7 @@ if _typing.TYPE_CHECKING:
         _export_name,
         _open_pinned_archive_fd,
         _refusal_code,
+        _refusal_words,
         _refused,
         _SessionsCarried,
         _sha256_at,

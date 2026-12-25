@@ -391,6 +391,8 @@ export interface BackupRun {
   left_out?: number
   /** Set when the chat pictures were left out because their permission waits. */
   pictures_held?: boolean
+  /** The files a snapshot run could not check for credentials and left out. `names` can hold fewer than `count`. */
+  files_left_out?: { count: number; names: string[] }
 }
 
 /** The two backup kinds: a workspace/memory snapshot and a sessions archive. */

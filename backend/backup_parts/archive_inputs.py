@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import os
 import re
 import stat
 import tarfile
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Optional
 
 from . import _FACADE_MODULE
 from .fingerprints import _OffsetReader, _read_at
@@ -71,6 +72,17 @@ _REFUSAL_TEXT = {
 #: ``export.sessions`` or ``export.conversations`` are asked once more too, and that
 #: second refusal fails the run as any refusal does.
 _PICTURES_HELD = frozenset({"not_declared", "not_approved"})
+
+
+#: The gateway's code for a snapshot it could not show free of credentials.
+_REDACTION_FAILED = "redaction_failed"
+#: The most characters of the gateway's own words a run's error repeats.
+_MAX_REFUSAL_WORDS = 600
+
+
+#: The most paths of left out files one run record keeps, and the longest path among them.
+_MAX_LEFT_OUT_NAMES = 200
+_MAX_LEFT_OUT_NAME = 512
 
 
 #: The sessions archive's roots: the gateway's transcripts, kiro-cli's own session files,
@@ -128,6 +140,39 @@ def _sessions_export(*, cli: bool, conversations: bool) -> tuple[Any, bool]:
         raise _refused(KIND_SESSIONS, exc) from exc
 
 
+def _files_left_out(answer: Any) -> Optional[dict[str, Any]]:
+    """The files the gateway's snapshot goes without: ``{"count", "names"}``, or ``None``.
+
+    The gateway leaves out a file it cannot check for credentials, such as a picture. It
+    answers how many (``leftOut``) and the first paths (``leftOutNames``). A path the page
+    cannot show as one line of text is not named, so *count* can be more than the names.
+    ``None`` when nothing was left out, and from a gateway that does not say.
+    """
+    count = answer.get("leftOut") if isinstance(answer, dict) else None
+    if not isinstance(count, int) or isinstance(count, bool) or count <= 0:
+        return None
+    listed = answer.get("leftOutNames")
+    names = [
+        name
+        for name in (listed if isinstance(listed, list) else [])[:_MAX_LEFT_OUT_NAMES]
+        if isinstance(name, str) and name.isprintable() and 0 < len(name) <= _MAX_LEFT_OUT_NAME
+    ]
+    return {"count": count, "names": names[:count]}
+
+
+def _tree_with_left_out(tree: str, left_out: Optional[dict[str, Any]]) -> str:
+    """*tree*, the archive's fingerprint, changed by what the archive goes without.
+
+    A new picture changes no file in the archive, only the list in its manifest, which the
+    fingerprint skips. A restore keeps the live files on that list, so an archive with an
+    older list is not the same backup. With nothing left out *tree* stays as it is.
+    """
+    if not tree or left_out is None:
+        return tree
+    said = json.dumps([tree, left_out["count"], left_out["names"]])
+    return hashlib.sha256(said.encode("utf-8")).hexdigest()
+
+
 def _refusal_code(exc: PermissionError) -> str:
     """The gateway's reason code on a refusal, or ``refused`` when it carries none."""
     reason = getattr(exc, "reason", "")
@@ -139,9 +184,21 @@ def _refused(kind: str, exc: PermissionError) -> RuntimeError:
     code = _refusal_code(exc)
     if code in _REFUSAL_TEXT:
         return RuntimeError(_REFUSAL_TEXT[code])
-    return RuntimeError(
-        f"the gateway refused the {kind} export ({code}), so nothing was sent to AWS"
-    )
+    said = f"the gateway refused the {kind} export ({code}), so nothing was sent to AWS"
+    if code == _REDACTION_FAILED and (why := _refusal_words(exc)):
+        # The gateway masks this text itself. It names the files that stopped the snapshot,
+        # which is the one thing the reader can act on.
+        said = f"{said}: {why}"
+    return RuntimeError(said)
+
+
+def _refusal_words(exc: PermissionError) -> str:
+    """What the gateway says about a refusal beside its code, as one bounded line."""
+    text = " ".join(str(exc).split())
+    if text.rstrip(".").endswith(_REDACTION_FAILED):
+        return ""  # its text for a refusal with no words of its own
+    line = "".join(char for char in text if char.isprintable())
+    return line if len(line) <= _MAX_REFUSAL_WORDS else f"{line[:_MAX_REFUSAL_WORDS]}..."
 
 
 def _export_name(kind: str, answer: Any) -> str:
