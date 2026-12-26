@@ -1263,6 +1263,20 @@ describe('remove account', () => {
     expect(screen.getByTestId('account-remove-confirm')).toBeTruthy()
   })
 
+  it('tells a viewer who is not the owner why the account stays', async () => {
+    vi.mocked(awsControlApi.unregisterProfiles).mockRejectedValue(
+      new AwsControlError('owner_only', 403),
+    )
+    await openAccountsPane()
+    const rows = await screen.findAllByTestId('account-card')
+    await openRemoveOn(rows[0].parentElement!)
+    fireEvent.click(screen.getByTestId('account-remove-confirm-action'))
+
+    const notice = await screen.findByTestId('account-remove-confirm-error')
+    expect(notice).toHaveTextContent(i18nT('apps.awsControl.page.error_forbidden_body'))
+    expect(notice).not.toHaveTextContent(i18nT('apps.awsControl.page.remove_account_error'))
+  })
+
   it('the unresolved row names the keys it will forget, since it has no account name', async () => {
     vi.mocked(awsControlApi.accounts).mockResolvedValue(accountsPayload({
       accounts: [

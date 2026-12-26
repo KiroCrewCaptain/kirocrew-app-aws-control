@@ -486,19 +486,27 @@ async def _audit(operation: str, resources: str, outcome: str, *, error: str = "
         logger.debug("aws-control SEL audit dispatch failed", exc_info=True)
 
 
-async def _owner_refusal(request: web.Request) -> web.StreamResponse | None:
+async def _owner_refusal(
+    request: web.Request, *, host_only: bool = False
+) -> web.StreamResponse | None:
     """``None`` for the dashboard owner, else the host's refusal (``ctx.require_owner``).
 
     Strict, like the built-in's ``is_owner_dashboard_request``: an app token is not
     the owner, so it is refused too, and so is every caller on a gateway without the
     seam. The refusal is the host's own: a 403 ``owner_only``, or a 401 for a stale
-    pre-owner session.
+    pre-owner session. *host_only* asks for the machine's owner alone.
     """
-    return await require_owner(request, "access")
+    return await require_owner(request, "access", host_only=host_only)
 
 
-def _guarded(handler: Handler) -> Handler:
-    """Enabled check + owner check — the wrapper every route goes through."""
+def _guarded(handler: Handler, *, host_only: bool = False) -> Handler:
+    """Enabled check + owner check — the wrapper every route goes through.
+
+    *host_only* keeps a route for the machine's owner, for the two reasons Kiro Crew has
+    for its own: a security setting (which AWS profiles this machine works with, the
+    consent to upload model context unredacted), or a loss nothing restores (the
+    retention count, which deletes archive versions for good).
+    """
 
     @wraps(handler)
     async def _wrapped(request: web.Request) -> web.StreamResponse:
@@ -508,7 +516,7 @@ def _guarded(handler: Handler) -> Handler:
             # denial an incident review asks about.
             await _audit("access", request.path, "denied", error="app_disabled")
             return _forbidden("aws-control is disabled", "app_disabled")
-        denied = await _owner_refusal(request)
+        denied = await _owner_refusal(request, host_only=host_only)
         if denied is not None:
             logger.warning(
                 "refused aws-control access: account portal is a dashboard owner surface"

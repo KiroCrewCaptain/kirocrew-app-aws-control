@@ -106,6 +106,9 @@ APP_NAME = "aws-control"
 #: ``ctx.is_restricted_session`` (22) and ``ctx.lifecycle`` (2).
 REQUIRED_SDK_LEVEL = 68
 
+#: The level from which ``ctx.require_owner`` takes ``host_only``. The app runs below it.
+HOST_ONLY_SDK_LEVEL = 115
+
 logger = logging.getLogger(f"kirocrew.app.{APP_NAME}")
 
 Handler = Callable[[web.Request, Any], Awaitable[web.StreamResponse]]
@@ -187,8 +190,15 @@ def _owner_denied() -> web.Response:
     )
 
 
-async def require_owner(request: web.Request, operation: str) -> web.StreamResponse | None:
+async def require_owner(
+    request: web.Request, operation: str, *, host_only: bool = False
+) -> web.StreamResponse | None:
     """``None`` when the caller is the dashboard owner, else the refusal to return.
+
+    *host_only* asks for the machine's owner alone. A gateway below
+    :data:`HOST_ONLY_SDK_LEVEL` does not know the argument and gets the plain call. That
+    is on purpose: Kiro Crew 0.17.0's own routes ask no more, and a refusal there would
+    take the setting from its owner too.
 
     *operation* is bare (``"access"``): the host prefixes the app's name when it
     audits a denial. A gateway without the seam refuses everyone.
@@ -196,6 +206,8 @@ async def require_owner(request: web.Request, operation: str) -> web.StreamRespo
     gate = getattr(_ctx, "require_owner", None)
     if not callable(gate):
         return _owner_denied()
+    if host_only and sdk_level() >= HOST_ONLY_SDK_LEVEL:
+        return await gate(request, operation, host_only=True)
     return await gate(request, operation)
 
 

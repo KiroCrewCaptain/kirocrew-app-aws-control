@@ -164,6 +164,33 @@ class TestOwnerGate:
             asyncio.run(_host.require_owner(_owner_request("GET", "/accounts"), "access")) is None
         )
 
+    @pytest.mark.parametrize("known", [True, False])
+    def test_the_routes_kept_for_the_machines_owner(self, bound_ctx, known):
+        """And only of a gateway that knows the argument; an older one gets the plain call."""
+        calls = []
+
+        async def gate(request, operation, **kwargs):
+            calls.append(kwargs)
+            return web.json_response({"code": "owner_only"}, status=403)
+
+        bound_ctx.sdk_level = _host.HOST_ONLY_SDK_LEVEL - (0 if known else 1)
+        bound_ctx.require_owner = gate
+        bound_ctx.lifecycle = SimpleNamespace(is_enabled=lambda: True)
+        asked = set()
+        for (method, path), handler in harness.registered(bound_ctx).items():
+            calls.clear()
+            assert asyncio.run(handler(_owner_request(method, path))).status == 403
+            assert calls in ([{}], [{"host_only": True}])
+            if calls[0]:
+                asked.add((method, path))
+        owners = {
+            ("POST", "/profiles/register"),
+            ("POST", "/profiles/unregister"),
+            ("POST", "/backup/{account}/retention"),
+            ("POST", "/backup/{account}/layer-b"),
+        }
+        assert asked == (owners if known else set())
+
 
 #: An audit resource string naming the documentation account (built, not written out).
 RESOURCES = "account=" + "1111" + "2222" + "3333"
