@@ -441,7 +441,7 @@ function AccountRow({ account, current, onUse, askAgent, variant = 'pane' }: {
             action={i18nT(resolved
               ? 'apps.awsControl.page.remove_account_action'
               : 'apps.awsControl.page.forget_key_action')}
-            error={removeM.isError ? i18nT('apps.awsControl.page.remove_account_error') : ''}
+            error={removeM.isError ? accountEditError(removeM.error, 'apps.awsControl.page.remove_account_error') : ''}
             errorSource={removeM.error ?? undefined}
             askAgent={askAgent}
             pending={removeM.isPending}
@@ -689,7 +689,7 @@ function AddAccounts({ onDraftChange, autoOpen = false }: {
                   navigate away from them. */}
               <AwsErrorNotice
                 error={registerM.error}
-                message={registerM.isError ? i18nT('apps.awsControl.page.add_accounts_error') : null}
+                message={registerM.isError ? accountEditError(registerM.error, 'apps.awsControl.page.add_accounts_error') : null}
                 className="mt-2"
                 testId="add-accounts-error"
               />
@@ -1405,6 +1405,15 @@ function useRefreshAccounts() {
     queryFn: () => awsControlApi.accounts(true),
     staleTime: 0,
   })
+}
+
+/**
+ * The sentence for a failed add or remove. Kiro Crew keeps the list of AWS profiles for
+ * the machine's owner; anyone else is told so, not to try again.
+ */
+function accountEditError(error: unknown, otherwise: string): string {
+  const ownerOnly = error instanceof AwsControlError && error.message === 'owner_only'
+  return i18nT(ownerOnly ? 'apps.awsControl.page.error_forbidden_body' : otherwise)
 }
 
 /**

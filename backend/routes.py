@@ -166,12 +166,12 @@ def route_table() -> tuple[tuple[str, str, Handler], ...]:
         (
             "POST",
             "/profiles/register",
-            _guarded(_mutating("profiles_register")(_handle_profiles_register)),
+            _guarded(_mutating("profiles_register")(_handle_profiles_register), host_only=True),
         ),
         (
             "POST",
             "/profiles/unregister",
-            _guarded(_mutating("profiles_unregister")(_handle_profiles_unregister)),
+            _guarded(_mutating("profiles_unregister")(_handle_profiles_unregister), host_only=True),
         ),
         (
             "POST",
@@ -220,7 +220,7 @@ def route_table() -> tuple[tuple[str, str, Handler], ...]:
         (
             "POST",
             "/backup/{account}/retention",
-            _guarded(_mutating("backup_retention")(_handle_backup_retention)),
+            _guarded(_mutating("backup_retention")(_handle_backup_retention), host_only=True),
         ),
         (
             "POST",
@@ -230,7 +230,7 @@ def route_table() -> tuple[tuple[str, str, Handler], ...]:
         (
             "POST",
             "/backup/{account}/layer-b",
-            _guarded(_mutating("backup_layer_b")(_handle_backup_layer_b)),
+            _guarded(_mutating("backup_layer_b")(_handle_backup_layer_b), host_only=True),
         ),
         (
             "POST",
